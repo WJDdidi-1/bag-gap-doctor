@@ -40,7 +40,7 @@ To run the tests or reproduce the evaluation below you need a checkout (neither 
 
 ```bash
 git clone https://github.com/WJDdidi-1/bag-gap-doctor && cd bag-gap-doctor
-pip install "bag-gap-doctor[test] @ git+https://github.com/WJDdidi-1/bag-gap-doctor"
+pip install -e ".[test]"
 pytest    # 43 tests, about 25 s, because two of them build Matplotlib's font cache from scratch
 ```
 
@@ -145,8 +145,9 @@ topic publishes about once per 0.9 s, longer than a third of the window, so it i
 ### Reading the result
 
 A `recorder_loss` window is a pointer, not a verdict. To check it, look at the bag around that
-time in a plot tool, see whether the window touches a file split (`touches_split` in the JSON),
-and compare with whatever the recorder itself logged for that period.
+time in a plot tool, see whether the window touches a file split (`touches_split` in the JSON;
+the table marks such a window with `[SPLIT@…]`), and compare with whatever the recorder itself
+logged for that period.
 
 A synthetic example: a 3-minute, 6-topic, 3-file bag with a 10-second window removed from all
 topics across the second split, run with `--fail-on loss` (exit code 1). The same bag as a

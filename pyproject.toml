@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bag-gap-doctor"
+version = "0.3.0"
+description = "Post-recording gap diagnosis for ROS 2 bags (sqlite3 and MCAP) without a ROS 2 install: classifies each gap as recorder_loss or bursty_source."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "WJDdidi-1"}]
+keywords = ["ros2", "rosbag2", "bag", "mcap", "diagnostics", "gaps"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "rosbags>=0.10",
+    "PyYAML>=6.0",
+    "matplotlib>=3.7",
+    "zstandard>=0.22",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/WJDdidi-1/bag-gap-doctor"
+Repository = "https://github.com/WJDdidi-1/bag-gap-doctor"
+Issues = "https://github.com/WJDdidi-1/bag-gap-doctor/issues"
+
+[project.scripts]
+bag-gap-doctor = "bag_gap_doctor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

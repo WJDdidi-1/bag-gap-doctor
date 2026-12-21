@@ -1,0 +1,280 @@
+# bag-gap-doctor
+
+Check a ROS 2 bag for missing data after recording, without a ROS 2 install.
+
+`bag-gap-doctor report <bag>` reads a rosbag2 directory (sqlite3 `.db3` or `.mcap`, single- or
+multi-file) and labels every inter-message gap as one of:
+
+- **`recorder_loss`** — several independent topics are silent over the same time window.
+  The quiet window is at least three expected periods long for the topics that should have
+  been publishing, and at least 80 % of those topics have no message inside it. This is the
+  signature of the recorder dropping data (for example around a bag split), not of one noisy
+  publisher.
+- **`bursty_source`** — a gap on one topic only, or a quiet window that does not meet the
+  conditions above. Normal for event-driven or latched topics.
+
+The output is a terminal table, a JSON document (`schema_version` 1) and an optional timeline
+PNG. The exit code makes it usable in CI.
+
+> **Status: early prototype.** The classifier is a heuristic whose thresholds were tuned on one
+> 75-second bag and then frozen. It has been evaluated on synthetic bags and run on two small
+> public recordings that have no ground truth. A `recorder_loss` label means "several topics are
+> silent at the same time", which is consistent with the recorder dropping messages but does not
+> prove it. Read *Limitations* before acting on a verdict.
+
+## Install
+
+Python 3.10 or newer. Bags are read with the pure-Python `rosbags` library, so no ROS 2
+installation is needed.
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install "bag-gap-doctor @ git+https://github.com/WJDdidi-1/bag-gap-doctor"
+bag-gap-doctor --help
+```
+
+The package is not on PyPI yet.
+
+To run the tests or reproduce the evaluation below you need a checkout (neither `tests/` nor
+`bench/` is in the package):
+
+```bash
+git clone https://github.com/WJDdidi-1/bag-gap-doctor && cd bag-gap-doctor
+pip install "bag-gap-doctor[test] @ git+https://github.com/WJDdidi-1/bag-gap-doctor"
+pytest    # 43 tests, about 25 s, because two of them build Matplotlib's font cache from scratch
+```
+
+## Usage
+
+```
+bag-gap-doctor report <bag> [--json] [--plot out.png] [--quiet] [--fail-on loss|any]
+python -m bag_gap_doctor report <bag> ...   # same entry point
+```
+
+`<bag>` is a rosbag2 directory (with `metadata.yaml`) or a single `.db3` / `.mcap` file.
+
+| Option | Effect |
+|---|---|
+| `--json` | Print the JSON report to stdout (nothing else is written to stdout) |
+| `--plot OUT.png` | Write a timeline PNG: one row per topic, gaps in red, split boundaries as dashed lines |
+| `--quiet` | No table and no status lines. Matplotlib's one-time "building the font cache" notice is suppressed too; other warnings and all errors are still printed to stderr |
+| `--fail-on loss` | Exit 1 when at least one `recorder_loss` window is found |
+| `--fail-on any` | Exit 1 when at least one `recorder_loss` **or** `bursty_source` window is found |
+
+Exit codes are fixed:
+
+| Code | Meaning |
+|---:|---|
+| 0 | Nothing triggered: the bag was read and the `--fail-on` condition (if any) is not met |
+| 1 | The `--fail-on` condition is met |
+| 2 | Usage error, the bag cannot be read (missing path, not a rosbag2, corrupt storage), or the `--plot` PNG cannot be written |
+
+An empty bag (readable, no messages) is not an error: it exits 0 with zero windows and
+`duration_s` 0.
+
+The first `--plot` run in a new HOME or `MPLCONFIGDIR` builds Matplotlib's font cache, which
+takes a few seconds. Without `--quiet` Matplotlib prints a one-line notice about it on stderr.
+
+Without `--json` the table goes to stdout. With `--json` the table goes to stderr, so that
+`bag-gap-doctor report bag --json | jq .summary` works; add `--quiet` to silence it.
+
+### JSON
+
+Excerpt of a real report. The full document also has `tool` (`name`, `version`), `bag_dir`,
+`storage` (`sqlite3` or `mcap`), `duration_s`, `message_count`, `advertised_topics`,
+`active_topics` and `thresholds` (the constants listed under *How it works*); `windows` and
+`topics` are cut here:
+
+```json
+{
+  "schema_version": 1,
+  "summary": {"recorder_loss_windows": 1, "bursty_source_gaps": 5},
+  "split_boundaries_s": [],
+  "windows": [
+    {"kind": "recorder_loss", "start_s": 57.059299, "end_s": 59.0836, "duration_s": 2.024302,
+     "touches_split": false, "split_boundary_s": null,
+     "topics": ["/audio/signals_f", "/crazyflie/motors", "/geometry/pose_raw"],
+     "expected_active_topics": 2, "quiet_expected_active_topics": 2},
+    {"kind": "bursty_source", "start_s": 4.512397, "end_s": 5.052357, "duration_s": 0.53996,
+     "touches_split": false, "split_boundary_s": null, "topics": ["/crazyflie/motors"]}
+  ],
+  "topics": [{"topic": "/crazyflie/motors", "msg_count": 626, "expected_dt_s": 0.103004,
+              "gap_threshold_s": 0.309011, "raw_gap_count": 2, "recorder_loss_count": 1,
+              "bursty_gap_count": 1}]
+}
+```
+
+Every entry in `windows` has `kind` (`recorder_loss` or `bursty_source`), `start_s`, `end_s`,
+`touches_split`, `split_boundary_s` and `topics`. Times are seconds since the first message
+in the bag. `recorder_loss` entries add `expected_active_topics` and
+`quiet_expected_active_topics`.
+
+## Sample: a public recording
+
+The `hover6` bag is a 64-second Crazyflie hover recording from the public
+[`LCAV/audio-localization-dataset`](https://github.com/LCAV/audio-localization-dataset) (CC0-1.0).
+A sparse checkout takes a few seconds:
+
+```bash
+git clone --depth 1 --filter=blob:none --sparse https://github.com/LCAV/audio-localization-dataset
+cd audio-localization-dataset && git sparse-checkout set 2021_11_23_demo/hover6
+bag-gap-doctor report 2021_11_23_demo/hover6
+```
+
+```
+Bag: 2021_11_23_demo/hover6 (duration=64.48s, topics=4/4 active, splits=0)
+Recorder-loss windows: 1 | Bursty-source gaps: 5
+
+Topic                                Msgs    ExpDt   Thresh  Raw Loss Bursty
+----------------------------------------------------------------------------
+/audio/signals_f                       72   0.896s   2.687s    1    1      0
+/crazyflie/motors                     626   0.103s   0.309s    2    1      1
+/crazyflie/status                      64   1.008s   3.023s    0    0      0
+/geometry/pose_raw                   6197   0.013s   0.080s    5    1      4
+
+Recorder-loss windows:
+  [57.059s .. 59.084s] dur=2.024s quiet=2/2 topics=['/audio/signals_f', '/crazyflie/motors', '/geometry/pose_raw']
+```
+
+Three topics have no message for about two seconds, 5.4 s before the end of the bag. From the
+bag alone this cannot be told apart from the motors and pose stream genuinely stopping.
+`quiet=2/2` counts only the topics that were expected to be active in the window: the audio
+topic publishes about once per 0.9 s, longer than a third of the window, so it is not counted
+(see *How it works*, step 4).
+
+### Reading the result
+
+A `recorder_loss` window is a pointer, not a verdict. To check it, look at the bag around that
+time in a plot tool, see whether the window touches a file split (`touches_split` in the JSON),
+and compare with whatever the recorder itself logged for that period.
+
+A synthetic example: a 3-minute, 6-topic, 3-file bag with a 10-second window removed from all
+topics across the second split, run with `--fail-on loss` (exit code 1). The same bag as a
+timeline (`--plot`): gaps in red on every affected topic row, the two file boundaries as dashed
+vertical lines.
+
+![timeline of a synthetic bag with a 10 s recorder-loss window across a split](docs/synth_sqlite3_10s_split.png)
+
+## How it works
+
+Per topic, using receive timestamps:
+
+1. Inter-message intervals `dts`; `med = median(dts)`, `mad = median(|dts - med|)`,
+   `count_dt = duration / count`.
+2. `expected_dt = max(med + 3 * mad, count_dt)`; a raw gap is an interval longer than
+   `max(0.08 s, 3 * expected_dt)`.
+3. The gap start/end events of all topics are swept; every interval in which at least 2 topics
+   are in a raw gap at the same time is a candidate quiet window (shorter than 0.08 s:
+   dropped; touching the previous one: merged).
+4. For a merged window `[s, e]` of duration `dur`: `exp_active` = topics with at least 10
+   messages and `dur >= 3 * expected_dt`; `quiet_exp` = those with no message inside `(s, e)`.
+5. The window is **`recorder_loss`** iff at least 2 topics are in a raw gap over it,
+   `len(exp_active) >= 2`, `quiet_exp >= 2` and `quiet_exp / len(exp_active) >= 0.8`.
+   Otherwise every raw gap in it is **`bursty_source`**.
+6. A `recorder_loss` window is marked `touches_split` when a file boundary from
+   `metadata.yaml` lies within 0.5 s of it.
+
+The constants (`MIN_GAP_S = 0.08`, `RATE_MULT = 3.0`, `MAD_MULT = 3.0`,
+`EXP_ACTIVE_MIN_COUNT = 10`, `EXP_ACTIVE_MULT = 3.0`, `LOSS_QUIET_FRACTION = 0.8`,
+`SPLIT_TOLERANCE_S = 0.5`) were set on one bag in the first round and have not been changed
+since. They are the seven keys of `thresholds` in the JSON report.
+
+## Evaluation
+
+**Synthetic held-out set (49 bags).** 36 bags have an injected gap across several topics, 8 a
+pause on a single topic, and 5 are untouched. The bags were built by a generator that was not
+used for tuning, but it models the same periodic-timer pattern the rules assume, so these
+numbers are optimistic for real recordings.
+
+- 29 of the 30 injected cross-topic gaps of 1 s or longer were labelled `recorder_loss`. The
+  miss is a 10-second gap spanning a file split in a bag with exactly three expected-active
+  topics (see *Limitations*). The six 0.5-second gaps were caught as well.
+- None of the 5 untouched bags and none of the 8 single-topic-pause bags produced a
+  `recorder_loss`. In those 13 bags the generator did not overlap the natural pauses of
+  different topics, so false positives in that situation are not measured.
+- 17 of the 49 bags were also written as MCAP and gave identical results.
+
+To reproduce the held-out numbers, run from a checkout (writes about 49 bags into
+`work/heldout`; the ground-truth manifest is written before any bag is generated):
+
+```bash
+python bench/heldout_gen.py work/heldout 3
+python bench/heldout_eval.py work/heldout out.json
+```
+
+**Real recordings (no ground truth).** Two small public bags were run; detection only, no
+recall can be claimed.
+
+| Recording | Source and licence | Result |
+|---|---|---|
+| `hover6`, 64.5 s, 4 topics, sqlite3 | `LCAV/audio-localization-dataset`, CC0-1.0 | one `recorder_loss` window of 2.0 s (the sample above), 5 `bursty_source` gaps |
+| `my_flight_data_0`, 59.4 s, 3 topics, MCAP | `AhamedRaafiq/imu_visualizer`, MIT | no windows |
+
+**Speed.** A bag with 71,200 messages was analysed in about 0.1 s on the developer's machine
+(Apple Silicon).
+
+## Limitations
+
+- **Tuned on a small sample.** The thresholds were set on one 75-second public bag and then
+  frozen; they were not derived from a corpus.
+- **Synthetic validation follows the detector's assumptions.** The synthetic bags are built
+  from periodic timers with Gaussian jitter and from holes cut out of them, which is exactly
+  the pattern the rules look for. Scores on them are optimistic for real recordings.
+- **`recorder_loss` is a heuristic.** Simultaneous silence of several topics is consistent with
+  the recorder dropping messages, but it cannot prove that the loss happened on the recording
+  side. A driver that stops several sensors at once, a robot powering down, or a source clock
+  jump produces the same signature.
+- **Three-topic bags are brittle.** With exactly three expected-active topics, one message
+  inside the merged window (for example the last message of a fast topic just before the gap)
+  drops the quiet fraction to 2/3 and the window is reported as `bursty_source`. This caused
+  the single miss in the held-out set (a 10-second gap spanning a file split).
+  That miss does not change the thresholds; a fix is a rule change for a later version.
+- **Overlapping natural pauses look like recorder loss.** When several topics genuinely stop
+  publishing over the same window (for example three topics that all pause for the same
+  10 s), the bag holds the same trace as a recorder drop and one `recorder_loss` window is
+  reported. The zero false-positive count on the untouched and single-topic bags in the
+  held-out set therefore holds only where natural pauses of different topics do not overlap;
+  the generator excluded overlaps in those bags.
+- **Single-topic pauses are never `recorder_loss`** by design; a quiet topic is reported as
+  `bursty_source` whether the source or the recorder is at fault.
+- **Not tested on long real recordings**, on compressed bags, on ROS 1 bags, or on
+  serialization formats other than CDR.
+- **Heavy topics are not handled.** Images, point clouds and other high-payload topics are
+  read like any other topic (only timestamps are used), but their bursty, lossy publishing is
+  not modelled, and no `rosbag2` cache or queue statistics are available after the fact.
+- **Timestamps only.** No message content, no header stamps, no publish-time comparison.
+
+## Related tools
+
+Checked on 2026-12-22:
+
+As far as we found, none of these labels gaps after recording:
+
+- **Foxglove**'s Plot panel draws topic fields over time; where an array index is absent from a
+  message, the line breaks ([Plot panel docs](https://docs.foxglove.dev/docs/visualization/panels/plot)).
+- **PlotJuggler** has a `Samples Counter` filter that shows gaps in a series as notches; a
+  "drop detector" request ([#1113](https://github.com/facontidavide/PlotJuggler/issues/1113))
+  was closed after that suggestion.
+- **rosbag2** reports message loss only at record time, through the writer callbacks added in
+  [PR #2039](https://github.com/ros2/rosbag2/pull/2039); the reporting of loss in metadata or
+  the CLI asked for in [#2007](https://github.com/ros2/rosbag2/issues/2007) is still open, and
+  so is [#2108](https://github.com/ros2/rosbag2/issues/2108) (data silently skipped around large
+  splits). `ros2 bag info` prints metadata only.
+- **[`MOLAorg/rosbag_timing_inspector`](https://github.com/MOLAorg/rosbag_timing_inspector)**
+  plots per-topic timing and interval statistics but needs ROS 2.
+
+`bag-gap-doctor` adds the install-free classification step: one cross-topic pass that labels
+each gap `recorder_loss` or `bursty_source`, with an exit code for CI. It does not replace the
+plot tools for exploring a bag.
+
+## Contributing
+
+Issues and pull requests are welcome. Bug reports are most useful with the `--json` output of
+the bag (it contains topic names and timestamps only, no message content).
+
+The code was written by AI coding agents under the direction of the repository owner, with
+implementation and review split between different agents.
+
+## License
+
+[MIT](LICENSE)

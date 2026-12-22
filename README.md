@@ -29,20 +29,20 @@ installation is needed.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install "bag-gap-doctor @ git+https://github.com/WJDdidi-1/bag-gap-doctor"
+pip install bag-gap-doctor
 bag-gap-doctor --help
 ```
 
-The package is not on PyPI yet.
-
-To run the tests or reproduce the evaluation below you need a checkout (neither `tests/` nor
-`bench/` is in the package):
+To run the tests or reproduce the evaluation below you need a checkout (the wheel does not ship
+`tests/` or `bench/`; the source distribution includes `tests/`):
 
 ```bash
 git clone https://github.com/WJDdidi-1/bag-gap-doctor && cd bag-gap-doctor
 pip install -e ".[test]"
 pytest    # 43 tests, about 25 s, because two of them build Matplotlib's font cache from scratch
 ```
+
+From a source checkout you can also install the package directly with `pip install .`.
 
 ## Usage
 
@@ -154,7 +154,7 @@ topics across the second split, run with `--fail-on loss` (exit code 1). The sam
 timeline (`--plot`): gaps in red on every affected topic row, the two file boundaries as dashed
 vertical lines.
 
-![timeline of a synthetic bag with a 10 s recorder-loss window across a split](docs/synth_sqlite3_10s_split.png)
+![timeline of a synthetic bag with a 10 s recorder-loss window across a split](https://raw.githubusercontent.com/WJDdidi-1/bag-gap-doctor/main/docs/synth_sqlite3_10s_split.png)
 
 ## How it works
 
@@ -278,4 +278,4 @@ implementation and review split between different agents.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/WJDdidi-1/bag-gap-doctor/blob/main/LICENSE)

@@ -195,7 +195,6 @@ def main():
             rep = build_json_report(res)
             (OUT / "reports" / f"{fmt}_{case['case_id']}.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
             runs.append({"case_id": case["case_id"], "format": fmt, "messages": len(msgs), "analyze_s": dt})
-            shutil.rmtree(bag_dir)
 
     (OUT / "heldout_runs.json").write_text(json.dumps(runs, indent=2), encoding="utf-8")
     print(json.dumps({"cases": len(cases), "runs": len(runs), "messages_total": sum(r["messages"] for r in runs if r["format"] == "sqlite3")}, indent=2))

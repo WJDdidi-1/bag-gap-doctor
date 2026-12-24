@@ -217,6 +217,7 @@ overlapping natural pauses (`>= 1 s`), slow+fast topic mixes, 2/3/4+ topic count
 
 ```bash
 python bench/heldout_gen2.py work/heldout2 6
+python bench/heldout_eval2.py work/heldout2 out2.json
 ```
 
 **Real recordings (no ground truth).** Two small public bags were run; detection only, no
@@ -247,6 +248,9 @@ recall can be claimed.
   `heldout_gen2.py`), the bag holds the same trace as a recorder drop and one `recorder_loss`
   window is reported. Partial overlaps (such as 2 of 3 or 3 of 5 topics) remained 0 false
   positives in `heldout_gen2.py`.
+- **At most one core sub-window per merged window.** If two separate true losses lie inside
+  a single merged candidate window separated by only a few messages, the sub-window check
+  reports only the longest passing core and does not split out a second shorter one.
 - **Single-topic pauses are never `recorder_loss`** by design; a quiet topic is reported as
   `bursty_source` whether the source or the recorder is at fault.
 - **Not tested on long real recordings**, on compressed bags, on ROS 1 bags, or on

@@ -171,12 +171,13 @@ Per topic, using receive timestamps:
    messages and `dur >= 3 * expected_dt`; `quiet_exp` = those with no message inside `(s, e)`.
 5. The window is **`recorder_loss`** iff at least 2 topics are in a raw gap over it,
    `len(exp_active) >= 2`, `quiet_exp >= 2` and `quiet_exp / len(exp_active) >= 0.8`.
-   If a merged window `[s, e]` fails only because staggered boundary messages diluted its
-   quiet fraction, its unmerged constant-active-set sub-windows (`>= 0.08 s`) are checked
-   with the same predicate (longest first), provided both trimmed edges `(cs - s)` and
-   `(e - ce)` lie within `CORE_EDGE_DT_MULT * max(expected_dt)` (`1.5 * max(expected_dt)`
-   over the sub-window's quiet topics); only the longest passing core is taken. Otherwise
-   every raw gap in it is **`bursty_source`**.
+   If a merged window `[s, e]` fails that predicate, its unmerged constant-active-set
+   sub-windows (`>= 0.08 s`) are checked with the same predicate (longest first),
+   provided both trimmed edges `(cs - s)` and `(e - ce)` lie within
+   `CORE_EDGE_DT_MULT * max(expected_dt)` (`1.5 * max(expected_dt)` over the merged
+   window's quiet topics); only the longest passing core is taken. The reported window is
+   the passing core sub-window, so its start and end may differ from any individual
+   topic's raw gap. Otherwise every raw gap in it is **`bursty_source`**.
 6. A `recorder_loss` window is marked `touches_split` when a file boundary from
    `metadata.yaml` lies within 0.5 s of the merged candidate window `[s, e]`.
 
@@ -267,6 +268,18 @@ recall can be claimed.
 - **At most one core sub-window per merged window.** If two separate true losses lie inside
   a single merged candidate window separated by only a few messages, the sub-window check
   reports only the longest passing core and does not split out a second shorter one.
+- **Core sub-windows trimmed more than `1.5 * max(expected_dt)` from a merged edge are missed.**
+  If a true loss's core lies more than `1.5 *` the slowest merged-window quiet topic's period
+  away from either end of the merged candidate window, it is not reported. Observed cases
+  include a ~1 s fast-topic true loss nested inside two slow topics' longer natural pauses,
+  and two adjacent ~1 s fast-topic true losses inside one merged window with slow topics
+  (neither loss is reported).
+- **2-topic natural pause + 3rd-topic long inter-arrival is narrowed, not eliminated.**
+  When two fast topics pause naturally and a third slower topic happens to have a single
+  long inter-arrival inside that pause, the sub-window check still reports `recorder_loss`
+  if that long inter-arrival starts within `1.5 *` the slow topic's period of the merged
+  window edge (e.g. a ~5.8 s reported window when a 1 Hz topic's gap starts within 1.5 s
+  of the edge), while starting further inside is not reported.
 - **Single-topic pauses are never `recorder_loss`** by design; a quiet topic is reported as
   `bursty_source` whether the source or the recorder is at fault.
 - **Not tested on long real recordings**, on compressed bags, on ROS 1 bags, or on

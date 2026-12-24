@@ -39,7 +39,7 @@ To run the tests or reproduce the evaluation below you need a checkout (the whee
 ```bash
 git clone https://github.com/WJDdidi-1/bag-gap-doctor && cd bag-gap-doctor
 pip install -e ".[test]"
-pytest    # 43 tests, about 25 s, because two of them build Matplotlib's font cache from scratch
+pytest    # 62 tests, about 25 s, because two of them build Matplotlib's font cache from scratch
 ```
 
 From a source checkout you can also install the package directly with `pip install .`.
@@ -268,6 +268,9 @@ recall can be claimed.
 - **At most one core sub-window per merged window.** If two separate true losses lie inside
   a single merged candidate window separated by only a few messages, the sub-window check
   reports only the longest passing core and does not split out a second shorter one.
+- **A 4-topic loss with only three topics lined up is still missed.** The core sub-window
+  must be quiet on `>= 80%` of the expected-active topics, and `3/4 = 0.75` falls short; the
+  drop is then not reported as `recorder_loss`.
 - **Core sub-windows trimmed more than `1.5 * max(expected_dt)` from a merged edge are missed.**
   If a true loss's core lies more than `1.5 *` the slowest merged-window quiet topic's period
   away from either end of the merged candidate window, it is not reported. Observed cases

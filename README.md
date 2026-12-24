@@ -171,7 +171,9 @@ Per topic, using receive timestamps:
    messages and `dur >= 3 * expected_dt`; `quiet_exp` = those with no message inside `(s, e)`.
 5. The window is **`recorder_loss`** iff at least 2 topics are in a raw gap over it,
    `len(exp_active) >= 2`, `quiet_exp >= 2` and `quiet_exp / len(exp_active) >= 0.8`.
-   Otherwise every raw gap in it is **`bursty_source`**.
+   If a merged window fails only because a staggered boundary message diluted its quiet
+   fraction, its unmerged constant-active-set sub-windows (`>= 0.08 s`) are checked with the
+   same predicate (longest first). Otherwise every raw gap in it is **`bursty_source`**.
 6. A `recorder_loss` window is marked `touches_split` when a file boundary from
    `metadata.yaml` lies within 0.5 s of it.
 
@@ -182,25 +184,39 @@ since. They are the seven keys of `thresholds` in the JSON report.
 
 ## Evaluation
 
-**Synthetic held-out set (49 bags).** 36 bags have an injected gap across several topics, 8 a
-pause on a single topic, and 5 are untouched. The bags were built by a generator that was not
-used for tuning, but it models the same periodic-timer pattern the rules assume, so these
-numbers are optimistic for real recordings.
+**Synthetic regression set (49 bags).** 36 bags have an injected gap across several topics, 8 a
+pause on a single topic, and 5 are untouched. Because the single 3-topic miss in the earlier
+evaluation was used to design the sub-window check, this 49-bag set is now a regression set
+rather than a held-out set:
 
-- 29 of the 30 injected cross-topic gaps of 1 s or longer were labelled `recorder_loss`. The
-  miss is a 10-second gap spanning a file split in a bag with exactly three expected-active
-  topics (see *Limitations*). The six 0.5-second gaps were caught as well.
+- 30 of the 30 injected cross-topic gaps of 1 s or longer were labelled `recorder_loss`,
+  and all six 0.5-second gaps were caught as well.
 - None of the 5 untouched bags and none of the 8 single-topic-pause bags produced a
   `recorder_loss`. In those 13 bags the generator did not overlap the natural pauses of
-  different topics, so false positives in that situation are not measured.
+  different topics.
 - 17 of the 49 bags were also written as MCAP and gave identical results.
 
-To reproduce the held-out numbers, run from a checkout (writes about 49 bags into
+To reproduce the 49-bag regression numbers, run from a checkout (writes 49 bags into
 `work/heldout`; the ground-truth manifest is written before any bag is generated):
 
 ```bash
 python bench/heldout_gen.py work/heldout 3
 python bench/heldout_eval.py work/heldout out.json
+```
+
+**Adversarial synthetic set (36 bags).** A second generator (`bench/heldout_gen2.py`) adds
+overlapping natural pauses (`>= 1 s`), slow+fast topic mixes, 2/3/4+ topic counts, and
+`0.3–0.9 s` short gaps:
+
+- `>= 1 s` cross-topic recall: 20/20 (3/3 on 2-topic bags, 9/9 on 3-topic bags including
+  split-spanning and slow+fast cases, 8/8 on 4+ topic bags; baseline before the fix was
+  18/20, with 7/9 on 3-topic bags). Short `0.3–0.9 s` gaps: 3/4.
+- False positives (`recorder_loss` on negative bags): 0/4 on 2-of-N overlapping natural
+  pauses, 2/4 on `>= 3`-of-N overlapping natural pauses (both 3-of-3 simultaneous pauses,
+  vs 1/4 before the fix; 0/2 on 3-of-5), and 0/4 on single-topic pauses.
+
+```bash
+python bench/heldout_gen2.py work/heldout2 6
 ```
 
 **Real recordings (no ground truth).** Two small public bags were run; detection only, no
@@ -225,17 +241,12 @@ recall can be claimed.
   the recorder dropping messages, but it cannot prove that the loss happened on the recording
   side. A driver that stops several sensors at once, a robot powering down, or a source clock
   jump produces the same signature.
-- **Three-topic bags are brittle.** With exactly three expected-active topics, one message
-  inside the merged window (for example the last message of a fast topic just before the gap)
-  drops the quiet fraction to 2/3 and the window is reported as `bursty_source`. This caused
-  the single miss in the held-out set (a 10-second gap spanning a file split).
-  That miss does not change the thresholds; a fix is a rule change for a later version.
-- **Overlapping natural pauses look like recorder loss.** When several topics genuinely stop
-  publishing over the same window (for example three topics that all pause for the same
-  10 s), the bag holds the same trace as a recorder drop and one `recorder_loss` window is
-  reported. The zero false-positive count on the untouched and single-topic bags in the
-  held-out set therefore holds only where natural pauses of different topics do not overlap;
-  the generator excluded overlaps in those bags.
+- **Overlapping natural pauses look like recorder loss.** When all (or >= 80% of)
+  expected-active topics genuinely stop publishing over the same window (for example all
+  3 topics in a 3-topic bag pausing for the same 1.5–4 s, as in 2/2 3-of-3 cases in
+  `heldout_gen2.py`), the bag holds the same trace as a recorder drop and one `recorder_loss`
+  window is reported. Partial overlaps (such as 2 of 3 or 3 of 5 topics) remained 0 false
+  positives in `heldout_gen2.py`.
 - **Single-topic pauses are never `recorder_loss`** by design; a quiet topic is reported as
   `bursty_source` whether the source or the recorder is at fault.
 - **Not tested on long real recordings**, on compressed bags, on ROS 1 bags, or on

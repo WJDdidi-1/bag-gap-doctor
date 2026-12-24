@@ -171,41 +171,67 @@ def classify_timestamps(
         else:
             merged_windows.append((s, e, set(tset)))
 
-    recorder_loss_windows: list[GapWindow] = []
-    for s, e, qtopics in merged_windows:
-        dur = e - s
-        exp_active = [
+    def _eval_window(win_s: float, win_e: float, win_qtopics: set[str]) -> tuple[bool, list[str], int]:
+        win_dur = win_e - win_s
+        win_exp_active = [
             tp for tp, st in topic_stats.items()
-            if st.msg_count >= EXP_ACTIVE_MIN_COUNT and dur >= EXP_ACTIVE_MULT * st.expected_dt_s
+            if st.msg_count >= EXP_ACTIVE_MIN_COUNT and win_dur >= EXP_ACTIVE_MULT * st.expected_dt_s
         ]
         eps = 1e-6
-        quiet_exp = 0
-        for tp in exp_active:
+        win_quiet_exp = 0
+        for tp in win_exp_active:
             rel = rel_ts_by_topic[tp]
             # O(log N) binary search instead of linear scan so runtime scales linearly at 70k+ msgs
-            idx = bisect.bisect_right(rel, s + eps)
-            if idx >= len(rel) or rel[idx] >= (e - eps):
-                quiet_exp += 1
-
-        is_loss = (
-            len(qtopics) >= 2
-            and len(exp_active) >= 2
-            and quiet_exp >= 2
-            and (quiet_exp / len(exp_active)) >= LOSS_QUIET_FRACTION
+            idx = bisect.bisect_right(rel, win_s + eps)
+            if idx >= len(rel) or rel[idx] >= (win_e - eps):
+                win_quiet_exp += 1
+        win_is_loss = (
+            len(win_qtopics) >= 2
+            and len(win_exp_active) >= 2
+            and win_quiet_exp >= 2
+            and (win_quiet_exp / len(win_exp_active)) >= LOSS_QUIET_FRACTION
         )
+        return win_is_loss, win_exp_active, win_quiet_exp
+
+    recorder_loss_windows: list[GapWindow] = []
+    for s, e, qtopics in merged_windows:
+        is_loss, exp_active, quiet_exp = _eval_window(s, e, qtopics)
+        win_s, win_e, win_qtopics = s, e, qtopics
+        if not is_loss:
+            # A staggered pre/post-loss message on one topic can merge a >=min_gap_s
+            # partial-overlap edge into the full-overlap core, diluting quiet_exp/exp_active
+            # (e.g., 2/3 < 0.8 in 3-topic bags). Re-check unmerged candidate sub-windows.
+            cores = sorted(
+                (
+                    (cs, ce, set(ctset))
+                    for cs, ce, ctset in candidate_windows
+                    if cs >= s - 1e-6 and ce <= e + 1e-6 and ce - cs >= min_gap_s
+                ),
+                key=lambda item: item[1] - item[0],
+                reverse=True,
+            )
+            for cs, ce, ctset in cores:
+                c_is_loss, c_exp_active, c_quiet_exp = _eval_window(cs, ce, ctset)
+                if c_is_loss:
+                    is_loss = True
+                    exp_active = c_exp_active
+                    quiet_exp = c_quiet_exp
+                    win_s, win_e, win_qtopics = cs, ce, ctset
+                    break
 
         if is_loss:
+            dur = win_e - win_s
             matched_split = next(
-                (sb for sb in split_boundaries_s if (s - SPLIT_TOLERANCE_S) <= sb <= (e + SPLIT_TOLERANCE_S)),
+                (sb for sb in split_boundaries_s if (win_s - SPLIT_TOLERANCE_S) <= sb <= (win_e + SPLIT_TOLERANCE_S)),
                 None,
             )
             recorder_loss_windows.append(
                 GapWindow(
-                    start_s=round(s, 6),
-                    end_s=round(e, 6),
+                    start_s=round(win_s, 6),
+                    end_s=round(win_e, 6),
                     duration_s=round(dur, 6),
                     classification="recorder_loss",
-                    topics=sorted(qtopics),
+                    topics=sorted(win_qtopics),
                     expected_active_topics=len(exp_active),
                     quiet_expected_active_topics=quiet_exp,
                     touches_split=matched_split is not None,

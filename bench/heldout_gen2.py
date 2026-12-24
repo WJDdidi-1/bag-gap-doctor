@@ -117,6 +117,7 @@ def build_cases() -> list[dict]:
             "case_id": f"{idx:02d}_{subkind}",
             "index": idx,
             "seed": BASE_SEED + idx,
+            "group": "main",
             "kind": kind,
             "subkind": subkind,
             "length_s": length_s,
@@ -164,6 +165,75 @@ def build_cases() -> list[dict]:
     # (f) Short cross-topic losses 0.3-0.9s (measured only)
     for L in [0.3, 0.5, 0.7, 0.9]:
         add_case("cross", f"short_{L:g}s", 3, length_s=L, placement="mid")
+
+    # (g) Extra negative group (9 cases, separate from the 36-bag main set)
+    def add_extra_neg(
+        subkind: str,
+        n_topics: int,
+        overlap_count: int,
+        slow_topic: bool = False,
+        stagger_range: tuple[float, float] = (-0.2, 0.2),
+        asymmetric_start_stagger: tuple[float, float] | None = None,
+    ):
+        nonlocal idx
+        rng = random.Random(BASE_SEED + idx)
+        topics = make_topics_n(rng, n_topics, slow_and_fast=slow_topic)
+        if slow_topic:
+            topics[0]["rate_hz"] = round(rng.uniform(0.5, 1.15), 3)
+            topics[0]["name"] = f"/t0_{topics[0]['rate_hz']:.1f}hz"
+        file_durations = hg.make_files(rng, 10.0 + 2.0 * hg.EDGE_MARGIN_S)
+        splits = [round(sum(file_durations[: i + 1]), 6) for i in range(len(file_durations) - 1)]
+        duration = round(sum(file_durations), 6)
+        pauses: list[list[tuple[float, float]]] = [[] for _ in range(n_topics)]
+        lo = hg.EDGE_MARGIN_S
+        hi = file_durations[0] - hg.EDGE_MARGIN_S - 4.5
+        ov_s = round(rng.uniform(lo, max(lo + 0.1, hi)), 6)
+        ov_len = round(rng.uniform(2.0, 3.5), 3)
+        pool = list(range(1, n_topics)) if slow_topic else list(range(n_topics))
+        chosen = rng.sample(pool, min(overlap_count, len(pool)))
+        for pos, ci in enumerate(chosen):
+            if asymmetric_start_stagger is not None and pos == 1:
+                shift = rng.uniform(asymmetric_start_stagger[0], asymmetric_start_stagger[1])
+                s_i = round(ov_s + shift, 6)
+                e_i = round(ov_s + ov_len + shift, 6)
+            else:
+                s_i = round(ov_s + rng.uniform(stagger_range[0], stagger_range[1]), 6)
+                e_i = round(ov_s + ov_len + rng.uniform(stagger_range[0], stagger_range[1]), 6)
+            pauses[ci].append((s_i, e_i))
+        cases.append({
+            "case_id": f"{idx:02d}_{subkind}",
+            "index": idx,
+            "seed": BASE_SEED + idx,
+            "group": "neg_extra",
+            "kind": "normal",
+            "subkind": subkind,
+            "length_s": 0.0,
+            "placement": "none",
+            "placement_actual": "none",
+            "replicate": 0,
+            "gap_start_s": None,
+            "gap_end_s": None,
+            "target_topic": None,
+            "crosses_split": False,
+            "natural_overlap": True,
+            "overlap_count": overlap_count,
+            "coincides_with_natural_pause": None,
+            "duration_s": duration,
+            "file_durations_s": file_durations,
+            "splits_s": splits,
+            "topics": topics,
+            "natural_pauses": {topics[i]["name"]: [[round(a, 6), round(b, 6)] for a, b in pauses[i]] for i in range(n_topics)},
+        })
+        idx += 1
+
+    for _ in range(3):
+        add_extra_neg("extra_neg_2of3_slow", 3, overlap_count=2, slow_topic=True)
+    for n_tp in [3, 4]:
+        add_extra_neg("extra_neg_2ofN_stagger", n_tp, overlap_count=2, asymmetric_start_stagger=(0.5, 1.0))
+    for _ in range(2):
+        add_extra_neg("extra_neg_3of3_tight", 3, overlap_count=3, stagger_range=(-0.03, 0.03))
+    for _ in range(2):
+        add_extra_neg("extra_neg_4of5", 5, overlap_count=4, stagger_range=(-0.15, 0.15))
 
     return cases
 

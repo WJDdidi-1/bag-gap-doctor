@@ -171,16 +171,20 @@ Per topic, using receive timestamps:
    messages and `dur >= 3 * expected_dt`; `quiet_exp` = those with no message inside `(s, e)`.
 5. The window is **`recorder_loss`** iff at least 2 topics are in a raw gap over it,
    `len(exp_active) >= 2`, `quiet_exp >= 2` and `quiet_exp / len(exp_active) >= 0.8`.
-   If a merged window fails only because a staggered boundary message diluted its quiet
-   fraction, its unmerged constant-active-set sub-windows (`>= 0.08 s`) are checked with the
-   same predicate (longest first). Otherwise every raw gap in it is **`bursty_source`**.
+   If a merged window `[s, e]` fails only because staggered boundary messages diluted its
+   quiet fraction, its unmerged constant-active-set sub-windows (`>= 0.08 s`) are checked
+   with the same predicate (longest first), provided both trimmed edges `(cs - s)` and
+   `(e - ce)` lie within `CORE_EDGE_DT_MULT * max(expected_dt)` (`1.5 * max(expected_dt)`
+   over the sub-window's quiet topics); only the longest passing core is taken. Otherwise
+   every raw gap in it is **`bursty_source`**.
 6. A `recorder_loss` window is marked `touches_split` when a file boundary from
-   `metadata.yaml` lies within 0.5 s of it.
+   `metadata.yaml` lies within 0.5 s of the merged candidate window `[s, e]`.
 
-The constants (`MIN_GAP_S = 0.08`, `RATE_MULT = 3.0`, `MAD_MULT = 3.0`,
+The seven detection constants (`MIN_GAP_S = 0.08`, `RATE_MULT = 3.0`, `MAD_MULT = 3.0`,
 `EXP_ACTIVE_MIN_COUNT = 10`, `EXP_ACTIVE_MULT = 3.0`, `LOSS_QUIET_FRACTION = 0.8`,
 `SPLIT_TOLERANCE_S = 0.5`) were set on one bag in the first round and have not been changed
-since. They are the seven keys of `thresholds` in the JSON report.
+since; they are the seven keys of `thresholds` in the JSON report. The sub-window edge
+guard adds `CORE_EDGE_DT_MULT = 1.5`.
 
 ## Evaluation
 
@@ -220,6 +224,16 @@ python bench/heldout_gen2.py work/heldout2 6
 python bench/heldout_eval2.py work/heldout2 out2.json
 ```
 
+**Extra negative group (9 bags in `bench/heldout_gen2.py`, reported separately under
+`extra_negatives`).** Tests edge cases of overlapping natural pauses:
+
+| Scenario | Cases | Baseline (`e686acc`) FP | Current FP | Notes |
+|---|---:|---:|---:|---|
+| 2-of-3 natural pause + `< 1.2 Hz` slow topic | 3 | 3/3 | 3/3 | Slow topic has `dur < 3 * expected_dt`, excluded from `exp_active` (2/2 = 1.0) |
+| 2-of-N natural pause staggered `0.5–1.0 s` | 2 | 0/2 | 0/2 | Active topic keeps publishing |
+| 3-of-3 natural pause staggered `< 0.08 s` | 2 | 2/2 | 2/2 | All expected-active topics simultaneously quiet |
+| 4-of-5 natural pause | 2 | 2/2 | 2/2 | `4/5 = 0.8 >= LOSS_QUIET_FRACTION` |
+
 **Real recordings (no ground truth).** Two small public bags were run; detection only, no
 recall can be claimed.
 
@@ -243,11 +257,13 @@ recall can be claimed.
   side. A driver that stops several sensors at once, a robot powering down, or a source clock
   jump produces the same signature.
 - **Overlapping natural pauses look like recorder loss.** When all (or >= 80% of)
-  expected-active topics genuinely stop publishing over the same window (for example all
-  3 topics in a 3-topic bag pausing for the same 1.5–4 s, as in 2/2 3-of-3 cases in
-  `heldout_gen2.py`), the bag holds the same trace as a recorder drop and one `recorder_loss`
-  window is reported. Partial overlaps (such as 2 of 3 or 3 of 5 topics) remained 0 false
-  positives in `heldout_gen2.py`.
+  expected-active topics genuinely stop publishing over the same window (for example 3-of-3
+  simultaneous pauses, 4-of-5 pauses where `4/5 = 0.8`, or 2-of-3 pauses where a slow
+  `< 1.2 Hz` third topic has `dur < 3 * expected_dt` and is excluded from `exp_active`),
+  the bag holds the same trace as a recorder drop and one `recorder_loss` window is
+  reported. In `heldout_gen2.py`, 2-of-N with a fast active topic (0/4 main, 0/2 staggered
+  `0.5–1.0 s`) and 3-of-5 (0/2) produced 0 false positives, while the `>= 80%`
+  `exp_active` cases above still trigger by design.
 - **At most one core sub-window per merged window.** If two separate true losses lie inside
   a single merged candidate window separated by only a few messages, the sub-window check
   reports only the longest passing core and does not split out a second shorter one.

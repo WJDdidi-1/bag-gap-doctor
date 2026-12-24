@@ -24,6 +24,7 @@ EXP_ACTIVE_MIN_COUNT = 10
 EXP_ACTIVE_MULT = 3.0
 LOSS_QUIET_FRACTION = 0.8
 SPLIT_TOLERANCE_S = 0.5
+CORE_EDGE_DT_MULT = 1.5
 
 RECORDER_LOSS = "recorder_loss"
 BURSTY_SOURCE = "bursty_source"
@@ -200,12 +201,19 @@ def classify_timestamps(
         if not is_loss:
             # A staggered pre/post-loss message on one topic can merge a >=min_gap_s
             # partial-overlap edge into the full-overlap core, diluting quiet_exp/exp_active
-            # (e.g., 2/3 < 0.8 in 3-topic bags). Re-check unmerged candidate sub-windows.
+            # (e.g., 2/3 < 0.8 in 3-topic bags). Re-check unmerged candidate sub-windows whose
+            # edges stay within CORE_EDGE_DT_MULT * max(expected_dt_s) of the merged window.
+            max_dt = max(topic_stats[tp].expected_dt_s for tp in qtopics)
+            edge_tol = CORE_EDGE_DT_MULT * max_dt
             cores = sorted(
                 (
                     (cs, ce, set(ctset))
                     for cs, ce, ctset in candidate_windows
-                    if cs >= s - 1e-6 and ce <= e + 1e-6 and ce - cs >= min_gap_s
+                    if cs >= s - 1e-6
+                    and ce <= e + 1e-6
+                    and ce - cs >= min_gap_s
+                    and (cs - s) <= edge_tol
+                    and (e - ce) <= edge_tol
                 ),
                 key=lambda item: item[1] - item[0],
                 reverse=True,
@@ -217,12 +225,14 @@ def classify_timestamps(
                     exp_active = c_exp_active
                     quiet_exp = c_quiet_exp
                     win_s, win_e, win_qtopics = cs, ce, ctset
+                    # Only take the longest passing core sub-window; a second shorter
+                    # loss inside the same merged window is not split out.
                     break
 
         if is_loss:
             dur = win_e - win_s
             matched_split = next(
-                (sb for sb in split_boundaries_s if (win_s - SPLIT_TOLERANCE_S) <= sb <= (win_e + SPLIT_TOLERANCE_S)),
+                (sb for sb in split_boundaries_s if (s - SPLIT_TOLERANCE_S) <= sb <= (e + SPLIT_TOLERANCE_S)),
                 None,
             )
             recorder_loss_windows.append(

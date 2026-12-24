@@ -38,6 +38,7 @@ for c in cases:
 
     rows.append({
         "case_id": c["case_id"],
+        "group": c.get("group", "main"),
         "kind": c["kind"],
         "subkind": c["subkind"],
         "n_topics": len(c["topics"]),
@@ -48,10 +49,13 @@ for c in cases:
         "mcap_parity": mcap_parity,
     })
 
-cross_ge1 = [r for r in rows if r["kind"] == "cross" and r["length_s"] >= 1.0]
-cross_short = [r for r in rows if r["kind"] == "cross" and r["length_s"] < 1.0]
-normal = [r for r in rows if r["kind"] == "normal"]
-single = [r for r in rows if r["kind"] == "single"]
+main_rows = [r for r in rows if r["group"] == "main"]
+extra_rows = [r for r in rows if r["group"] == "neg_extra"]
+
+cross_ge1 = [r for r in main_rows if r["kind"] == "cross" and r["length_s"] >= 1.0]
+cross_short = [r for r in main_rows if r["kind"] == "cross" and r["length_s"] < 1.0]
+normal = [r for r in main_rows if r["kind"] == "normal"]
+single = [r for r in main_rows if r["kind"] == "single"]
 
 
 def bucket_stats(rs: list[dict]) -> dict:
@@ -59,9 +63,18 @@ def bucket_stats(rs: list[dict]) -> dict:
     return {"detected": det, "total": len(rs), "recall": round(det / len(rs), 4) if rs else None}
 
 
-mcap_rows = [r for r in rows if r["mcap_parity"] is not None]
+def extra_neg_bucket(subkind: str) -> dict:
+    sub = [r for r in extra_rows if r["subkind"] == subkind]
+    return {
+        "cases": len(sub),
+        "cases_with_loss": sum(1 for r in sub if r["loss_windows"] > 0),
+        "loss_windows": sum(r["loss_windows"] for r in sub),
+    }
+
+
+mcap_rows = [r for r in main_rows if r["mcap_parity"] is not None]
 summary = {
-    "n_cases": len(rows),
+    "n_cases": len(main_rows),
     "recall_ge1_by_ntopics": {
         "2": bucket_stats([r for r in cross_ge1 if r["n_topics"] == 2]),
         "3": bucket_stats([r for r in cross_ge1 if r["n_topics"] == 3]),
@@ -84,6 +97,13 @@ summary = {
     "mcap_cases_checked": len(mcap_rows),
     "mcap_parity_ok": sum(1 for r in mcap_rows if r["mcap_parity"]),
     "misses_ge1": [r["case_id"] for r in cross_ge1 if not r["detected"]],
+    "extra_negatives": {
+        "n_cases": len(extra_rows),
+        "2of3_slow_lt_1_2hz": extra_neg_bucket("extra_neg_2of3_slow"),
+        "2ofN_stagger_0.5_1.0s": extra_neg_bucket("extra_neg_2ofN_stagger"),
+        "3of3_tight_lt_0.08s": extra_neg_bucket("extra_neg_3of3_tight"),
+        "4of5_simultaneous": extra_neg_bucket("extra_neg_4of5"),
+    },
 }
 
 OUT.write_text(json.dumps({"summary": summary, "rows": rows}, indent=2), encoding="utf-8")

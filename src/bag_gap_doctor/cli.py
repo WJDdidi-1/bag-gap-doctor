@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import json
 import logging
+import math
 import sys
 from collections.abc import Generator
 from pathlib import Path
@@ -24,9 +25,12 @@ from .detector import (
     LOSS_QUIET_FRACTION,
     MAD_MULT,
     MIN_GAP_S,
+    MIN_LOSS_DURATION_S,
     RATE_MULT,
     RECORDER_LOSS,
+    SHORT_SILENCE,
     SPLIT_TOLERANCE_S,
+    STARTUP_QUIET,
     BagReadError,
     analyze_bag,
 )
@@ -35,35 +39,47 @@ EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
 
-TOOL_VERSION = "0.3.0"
+TOOL_VERSION = "0.3.1"
 
 
 def format_table(report: dict[str, Any]) -> str:
+    startup_wins = report.get("startup_quiet_windows", [])
+    short_wins = report.get("short_silence_windows", [])
+    min_loss = report.get("min_loss_duration_s", MIN_LOSS_DURATION_S)
     lines = [
         f"Bag: {report['bag_dir']} (duration={report['duration_s']:.2f}s, "
         f"topics={report['active_topics']}/{report['advertised_topics']} active, "
         f"splits={len(report.get('split_boundaries_s', []))})",
         f"Recorder-loss windows: {len(report['recorder_loss_windows'])} | "
-        f"Bursty-source gaps: {report['bursty_gap_count']}",
+        f"Startup-quiet windows: {len(startup_wins)} | "
+        f"Short-silence windows: {len(short_wins)} | "
+        f"Bursty-source gaps: {report['bursty_gap_count']} "
+        f"(min_loss_duration={min_loss:.2f}s; windows < {min_loss:.2f}s are not labelled recorder_loss)",
         "",
-        f"{'Topic':34s} {'Msgs':>6s} {'ExpDt':>8s} {'Thresh':>8s} {'Raw':>4s} {'Loss':>4s} {'Bursty':>6s}",
-        "-" * 76,
+        f"{'Topic':34s} {'Msgs':>6s} {'ExpDt':>8s} {'Thresh':>8s} {'Raw':>4s} {'Loss':>4s} {'Start':>5s} {'Short':>5s} {'Bursty':>6s}",
+        "-" * 88,
     ]
     for t in report["topics"]:
         lines.append(
             f"{t['topic'][:34]:34s} {t['msg_count']:6d} "
             f"{t['expected_dt_s']:7.3f}s {t['gap_threshold_s']:7.3f}s "
-            f"{t['raw_gap_count']:4d} {t['recorder_loss_count']:4d} {t['bursty_gap_count']:6d}"
+            f"{t['raw_gap_count']:4d} {t['recorder_loss_count']:4d} "
+            f"{t.get('startup_quiet_count', 0):5d} {t.get('short_silence_count', 0):5d} {t['bursty_gap_count']:6d}"
         )
-    if report["recorder_loss_windows"]:
-        lines.append("\nRecorder-loss windows:")
-        for w in report["recorder_loss_windows"]:
-            split_tag = f" [SPLIT@{w['split_boundary_s']:.3f}s]" if w.get("touches_split") else ""
-            lines.append(
-                f"  [{w['start_s']:.3f}s .. {w['end_s']:.3f}s] dur={w['duration_s']:.3f}s "
-                f"quiet={w['quiet_expected_active_topics']}/{w['expected_active_topics']} "
-                f"topics={w['topics']}{split_tag}"
-            )
+    for label, wins in (
+        ("Recorder-loss windows:", report["recorder_loss_windows"]),
+        ("Startup-quiet windows:", startup_wins),
+        ("Short-silence windows:", short_wins),
+    ):
+        if wins:
+            lines.append(f"\n{label}")
+            for w in wins:
+                split_tag = f" [SPLIT@{w['split_boundary_s']:.3f}s]" if w.get("touches_split") else ""
+                lines.append(
+                    f"  [{w['start_s']:.3f}s .. {w['end_s']:.3f}s] dur={w['duration_s']:.3f}s "
+                    f"quiet={w['quiet_expected_active_topics']}/{w['expected_active_topics']} "
+                    f"topics={w['topics']}{split_tag}"
+                )
     return "\n".join(lines)
 
 
@@ -79,21 +95,30 @@ def _touches_split(start_s: float, end_s: float, boundaries: list[float]) -> tup
 def build_json_report(report: dict[str, Any]) -> dict[str, Any]:
     """Public JSON schema (``schema_version`` 1)."""
     boundaries = list(report.get("split_boundaries_s", []))
+    startup_wins = report.get("startup_quiet_windows", [])
+    short_wins = report.get("short_silence_windows", [])
     windows: list[dict[str, Any]] = []
-    for w in report["recorder_loss_windows"]:
-        windows.append(
-            {
-                "kind": RECORDER_LOSS,
-                "start_s": w["start_s"],
-                "end_s": w["end_s"],
-                "duration_s": w["duration_s"],
-                "touches_split": bool(w.get("touches_split")),
-                "split_boundary_s": w.get("split_boundary_s"),
-                "topics": list(w["topics"]),
-                "expected_active_topics": w["expected_active_topics"],
-                "quiet_expected_active_topics": w["quiet_expected_active_topics"],
-            }
-        )
+    for kind, src_list in (
+        (RECORDER_LOSS, report["recorder_loss_windows"]),
+        (STARTUP_QUIET, startup_wins),
+        (SHORT_SILENCE, short_wins),
+    ):
+        for w in src_list:
+            windows.append(
+                {
+                    "kind": kind,
+                    "start_s": w["start_s"],
+                    "end_s": w["end_s"],
+                    "duration_s": w["duration_s"],
+                    "touches_split": bool(w.get("touches_split")),
+                    "split_boundary_s": w.get("split_boundary_s"),
+                    "topics": list(w["topics"]),
+                    "expected_active_topics": w["expected_active_topics"],
+                    "quiet_expected_active_topics": w["quiet_expected_active_topics"],
+                    "in_startup": bool(w.get("in_startup")),
+                    "below_min_loss_duration": bool(w.get("below_min_loss_duration")),
+                }
+            )
     for w in report["bursty_windows"]:
         touches, matched = _touches_split(w["start_s"], w["end_s"], boundaries)
         windows.append(
@@ -110,6 +135,8 @@ def build_json_report(report: dict[str, Any]) -> dict[str, Any]:
     windows.sort(key=lambda w: (w["start_s"], w["end_s"], w["kind"]))
 
     n_loss = len(report["recorder_loss_windows"])
+    n_startup = len(startup_wins)
+    n_short = len(short_wins)
     n_bursty = len(report["bursty_windows"])
     message_count = sum(int(t["msg_count"]) for t in report["topics"])
     return {
@@ -123,6 +150,7 @@ def build_json_report(report: dict[str, Any]) -> dict[str, Any]:
         "advertised_topics": report["advertised_topics"],
         "active_topics": report["active_topics"],
         "split_boundaries_s": boundaries,
+        "min_loss_duration_s": report.get("min_loss_duration_s", MIN_LOSS_DURATION_S),
         "thresholds": {
             "MIN_GAP_S": MIN_GAP_S,
             "RATE_MULT": RATE_MULT,
@@ -131,9 +159,12 @@ def build_json_report(report: dict[str, Any]) -> dict[str, Any]:
             "EXP_ACTIVE_MULT": EXP_ACTIVE_MULT,
             "LOSS_QUIET_FRACTION": LOSS_QUIET_FRACTION,
             "SPLIT_TOLERANCE_S": SPLIT_TOLERANCE_S,
+            "MIN_LOSS_DURATION_S": MIN_LOSS_DURATION_S,
         },
         "summary": {
             "recorder_loss_windows": n_loss,
+            "startup_quiet_windows": n_startup,
+            "short_silence_windows": n_short,
             "bursty_source_gaps": n_bursty,
         },
         "windows": windows,
@@ -146,7 +177,12 @@ def fail_condition_met(json_report: dict[str, Any], fail_on: str | None) -> bool
     if fail_on == "loss":
         return summary["recorder_loss_windows"] > 0
     if fail_on == "any":
-        return (summary["recorder_loss_windows"] + summary["bursty_source_gaps"]) > 0
+        return (
+            summary["recorder_loss_windows"]
+            + summary["startup_quiet_windows"]
+            + summary["short_silence_windows"]
+            + summary["bursty_source_gaps"]
+        ) > 0
     return False
 
 
@@ -163,10 +199,16 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--plot", dest="plot_out", default="", metavar="OUT_PNG", help="Also write a timeline PNG")
     rep.add_argument("--quiet", action="store_true", help="Suppress the human-readable table and status lines")
     rep.add_argument(
+        "--min-loss-duration",
+        type=float,
+        default=MIN_LOSS_DURATION_S,
+        help="Minimum duration in seconds for a multi-topic quiet window to be labelled recorder_loss (default: 1.0)",
+    )
+    rep.add_argument(
         "--fail-on",
         choices=["loss", "any"],
         default=None,
-        help="Exit 1 when recorder_loss windows are found (loss) or when any recorder_loss or bursty_source window is found (any)",
+        help="Exit 1 when recorder_loss windows are found (loss) or when any window is found (any)",
     )
     return parser
 
@@ -198,8 +240,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet:
             print(msg, file=sys.stderr if args.json else sys.stdout)
 
+    if not math.isfinite(args.min_loss_duration) or args.min_loss_duration <= 0:
+        print("bag-gap-doctor: error: --min-loss-duration must be > 0", file=sys.stderr)
+        return EXIT_USAGE
+
     try:
-        report = analyze_bag(args.bag)
+        report = analyze_bag(args.bag, min_loss_duration_s=args.min_loss_duration)
     except BagReadError as exc:
         print(f"bag-gap-doctor: error: {exc}", file=sys.stderr)
         return EXIT_USAGE

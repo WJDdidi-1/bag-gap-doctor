@@ -25,8 +25,11 @@ EXP_ACTIVE_MULT = 3.0
 LOSS_QUIET_FRACTION = 0.8
 SPLIT_TOLERANCE_S = 0.5
 CORE_EDGE_DT_MULT = 1.5
+MIN_LOSS_DURATION_S = 1.0
 
 RECORDER_LOSS = "recorder_loss"
+STARTUP_QUIET = "startup_quiet"
+SHORT_SILENCE = "short_silence"
 BURSTY_SOURCE = "bursty_source"
 
 
@@ -42,6 +45,8 @@ class TopicStats:
     raw_gap_count: int
     recorder_loss_count: int
     bursty_gap_count: int
+    startup_quiet_count: int = 0
+    short_silence_count: int = 0
 
 
 @dataclass
@@ -49,12 +54,14 @@ class GapWindow:
     start_s: float
     end_s: float
     duration_s: float
-    classification: str  # "recorder_loss" or "bursty_source"
+    classification: str  # "recorder_loss", "startup_quiet", "short_silence", or "bursty_source"
     topics: list[str]
     expected_active_topics: int
     quiet_expected_active_topics: int
     touches_split: bool = False
     split_boundary_s: float | None = None
+    in_startup: bool = False
+    below_min_loss_duration: bool = False
 
 
 def read_split_boundaries(bag_path: Path, t0_ns: int) -> list[float]:
@@ -84,6 +91,7 @@ def classify_timestamps(
     split_boundaries_s: list[float] | None = None,
     min_gap_s: float = MIN_GAP_S,
     rate_mult: float = RATE_MULT,
+    min_loss_duration_s: float = MIN_LOSS_DURATION_S,
 ) -> dict[str, Any]:
     """Pure classifier: the bag-independent part that runs after the bag read."""
     if split_boundaries_s is None:
@@ -195,6 +203,9 @@ def classify_timestamps(
         return win_is_loss, win_exp_active, win_quiet_exp
 
     recorder_loss_windows: list[GapWindow] = []
+    startup_quiet_windows: list[GapWindow] = []
+    short_silence_windows: list[GapWindow] = []
+    first_rel_ts = {tp: rel[0] for tp, rel in rel_ts_by_topic.items() if rel}
     for s, e, qtopics in merged_windows:
         is_loss, exp_active, quiet_exp = _eval_window(s, e, qtopics)
         win_s, win_e, win_qtopics = s, e, qtopics
@@ -235,29 +246,52 @@ def classify_timestamps(
                 (sb for sb in split_boundaries_s if (s - SPLIT_TOLERANCE_S) <= sb <= (e + SPLIT_TOLERANCE_S)),
                 None,
             )
-            recorder_loss_windows.append(
+            # Startup period: at least 80% (LOSS_QUIET_FRACTION) of expected-active topics
+            # have not yet emitted their first message by the end of the window.
+            not_started = sum(
+                1 for tp in exp_active
+                if tp in first_rel_ts and first_rel_ts[tp] >= win_e - 1e-9
+            )
+            in_startup = (not_started / len(exp_active)) >= LOSS_QUIET_FRACTION if exp_active else False
+            below_min = dur < min_loss_duration_s
+            if in_startup:
+                win_cls = STARTUP_QUIET
+                target_list = startup_quiet_windows
+            elif below_min:
+                win_cls = SHORT_SILENCE
+                target_list = short_silence_windows
+            else:
+                win_cls = RECORDER_LOSS
+                target_list = recorder_loss_windows
+
+            target_list.append(
                 GapWindow(
                     start_s=round(win_s, 6),
                     end_s=round(win_e, 6),
                     duration_s=round(dur, 6),
-                    classification="recorder_loss",
+                    classification=win_cls,
                     topics=sorted(win_qtopics),
                     expected_active_topics=len(exp_active),
                     quiet_expected_active_topics=quiet_exp,
                     touches_split=matched_split is not None,
                     split_boundary_s=matched_split,
+                    in_startup=in_startup,
+                    below_min_loss_duration=below_min,
                 )
             )
+
+    def _overlaps_any(gs: float, ge: float, windows: list[GapWindow]) -> bool:
+        return any(min(ge, w.end_s) - max(gs, w.start_s) > 0.01 for w in windows)
 
     bursty_windows: list[GapWindow] = []
     for topic, gaps in raw_gaps_by_topic.items():
         for s, e in gaps:
-            overlaps_loss = any(
-                min(e, lw.end_s) - max(s, lw.start_s) > 0.01
-                for lw in recorder_loss_windows
-            )
-            if overlaps_loss:
+            if _overlaps_any(s, e, recorder_loss_windows):
                 topic_stats[topic].recorder_loss_count += 1
+            elif _overlaps_any(s, e, short_silence_windows):
+                topic_stats[topic].short_silence_count += 1
+            elif _overlaps_any(s, e, startup_quiet_windows):
+                topic_stats[topic].startup_quiet_count += 1
             else:
                 topic_stats[topic].bursty_gap_count += 1
                 bursty_windows.append(
@@ -278,7 +312,10 @@ def classify_timestamps(
         "advertised_topics": len(topic_stats),
         "active_topics": sum(1 for st in topic_stats.values() if st.msg_count > 0),
         "split_boundaries_s": split_boundaries_s,
+        "min_loss_duration_s": min_loss_duration_s,
         "recorder_loss_windows": [asdict(w) for w in recorder_loss_windows],
+        "startup_quiet_windows": [asdict(w) for w in startup_quiet_windows],
+        "short_silence_windows": [asdict(w) for w in short_silence_windows],
         "bursty_gap_count": len(bursty_windows),
         "bursty_windows": [asdict(w) for w in bursty_windows],
         "topics": [asdict(st) for st in topic_stats.values()],
@@ -304,6 +341,7 @@ def analyze_bag(
     bag_dir: str | Path,
     min_gap_s: float = MIN_GAP_S,
     rate_mult: float = RATE_MULT,
+    min_loss_duration_s: float = MIN_LOSS_DURATION_S,
 ) -> dict[str, Any]:
     """Read a rosbag2 directory (sqlite3 or MCAP) and classify its gaps.
 
@@ -324,7 +362,13 @@ def analyze_bag(
 
     split_boundaries_s = read_split_boundaries(bag_path, t0)
     report = classify_timestamps(
-        ts_by_topic, t0, t1, split_boundaries_s, min_gap_s=min_gap_s, rate_mult=rate_mult,
+        ts_by_topic,
+        t0,
+        t1,
+        split_boundaries_s,
+        min_gap_s=min_gap_s,
+        rate_mult=rate_mult,
+        min_loss_duration_s=min_loss_duration_s,
     )
     report["bag_dir"] = str(bag_path)
     try:

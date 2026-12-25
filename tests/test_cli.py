@@ -99,7 +99,7 @@ def test_exit_codes_are_fixed_constants():
 def test_normal_exit0(bags):
     r = run("report", str(bags["normal"]))
     assert r.returncode == 0, r.stderr
-    assert "Recorder-loss windows: 0 | Bursty-source gaps: 0" in r.stdout
+    assert "Recorder-loss windows: 0 | Startup-quiet windows: 0 | Short-silence windows: 0 | Bursty-source gaps: 0" in r.stdout
 
 
 def test_normal_exit0_with_fail_on(bags):
@@ -114,7 +114,12 @@ def test_loss_without_fail_on_exits0(bags):
 def test_empty_bag_is_readable_exit0(bags):
     r = run("report", str(bags["empty"]), "--json", "--quiet", "--fail-on", "any")
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout)["summary"] == {"recorder_loss_windows": 0, "bursty_source_gaps": 0}
+    assert json.loads(r.stdout)["summary"] == {
+        "recorder_loss_windows": 0,
+        "startup_quiet_windows": 0,
+        "short_silence_windows": 0,
+        "bursty_source_gaps": 0,
+    }
 
 
 # --- exit code 1: --fail-on condition met -------------------------------------------
@@ -177,7 +182,12 @@ def test_json_schema_loss(bags):
     assert r.returncode == 0 and r.stderr == ""
     d = json.loads(r.stdout)  # stdout must be exactly one JSON document
     assert d["schema_version"] == 1
-    assert d["summary"] == {"recorder_loss_windows": 1, "bursty_source_gaps": 0}
+    assert d["summary"] == {
+        "recorder_loss_windows": 1,
+        "startup_quiet_windows": 0,
+        "short_silence_windows": 0,
+        "bursty_source_gaps": 0,
+    }
     (w,) = d["windows"]
     for key in ("kind", "start_s", "end_s", "duration_s", "touches_split", "split_boundary_s", "topics"):
         assert key in w
@@ -191,7 +201,12 @@ def test_json_schema_loss(bags):
 
 def test_json_schema_bursty(bags):
     d = json.loads(run("report", str(bags["bursty"]), "--json", "--quiet").stdout)
-    assert d["summary"] == {"recorder_loss_windows": 0, "bursty_source_gaps": 1}
+    assert d["summary"] == {
+        "recorder_loss_windows": 0,
+        "startup_quiet_windows": 0,
+        "short_silence_windows": 0,
+        "bursty_source_gaps": 1,
+    }
     (w,) = d["windows"]
     assert w["kind"] == "bursty_source" and w["topics"] == ["/cam_30hz"]
     assert w["touches_split"] is False

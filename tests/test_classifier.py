@@ -78,7 +78,7 @@ def test_single_topic_pause_is_bursty_source():
     assert bw["start_s"] <= 20.0 and bw["end_s"] >= 30.0
 
 
-@pytest.mark.parametrize("gap_s", [0.5, 1.0, 2.0, 5.0, 10.0, 30.0])
+@pytest.mark.parametrize("gap_s", [1.0, 2.0, 5.0, 10.0, 30.0])
 def test_cross_topic_simultaneous_silence_is_recorder_loss(gap_s):
     topics = {tp: without_window(tss, 25.0, 25.0 + gap_s) for tp, tss in base_topics(duration_s=80.0).items()}
     rep = classify(topics, duration_s=80.0)

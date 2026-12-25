@@ -3,13 +3,19 @@
 Check a ROS 2 bag for missing data after recording, without a ROS 2 install.
 
 `bag-gap-doctor report <bag>` reads a rosbag2 directory (sqlite3 `.db3` or `.mcap`, single- or
-multi-file) and labels every inter-message gap as one of:
+multi-file) and classifies every inter-message gap and multi-topic quiet window as:
 
-- **`recorder_loss`** — several independent topics are silent over the same time window.
-  The quiet window is at least three expected periods long for the topics that should have
-  been publishing, and at least 80 % of those topics have no message inside it. This is the
-  signature of the recorder dropping data (for example around a bag split), not of one noisy
-  publisher.
+- **`recorder_loss`** — several independent topics are silent over the same time window
+  (at least 1 s by default and outside the startup period, see `startup_quiet`). The quiet
+  window is at least three expected periods long for the topics that
+  should have been publishing, and at least 80 % of those topics have no message inside it.
+  This is the signature of the recorder dropping data (for example around a bag split), not
+  of one noisy publisher.
+- **`startup_quiet`** — a multi-topic quiet window during recording startup where at least
+  80 % (`LOSS_QUIET_FRACTION`) of the window's expected-active topics have not yet emitted
+  their first message by the end of the window.
+- **`short_silence`** — a multi-topic quiet window after startup that is shorter than
+  `--min-loss-duration` (1.0 s by default).
 - **`bursty_source`** — a gap on one topic only, or a quiet window that does not meet the
   conditions above. Normal for event-driven or latched topics.
 
@@ -47,7 +53,7 @@ From a source checkout you can also install the package directly with `pip insta
 ## Usage
 
 ```
-bag-gap-doctor report <bag> [--json] [--plot out.png] [--quiet] [--fail-on loss|any]
+bag-gap-doctor report <bag> [--json] [--plot out.png] [--quiet] [--min-loss-duration S] [--fail-on loss|any]
 python -m bag_gap_doctor report <bag> ...   # same entry point
 ```
 
@@ -56,10 +62,11 @@ python -m bag_gap_doctor report <bag> ...   # same entry point
 | Option | Effect |
 |---|---|
 | `--json` | Print the JSON report to stdout (nothing else is written to stdout) |
-| `--plot OUT.png` | Write a timeline PNG: one row per topic, gaps in red, split boundaries as dashed lines |
+| `--plot OUT.png` | Write a timeline PNG: one row per topic, multi-topic windows shaded (`recorder_loss` red, `startup_quiet` slate, `short_silence` amber), split boundaries as dashed lines |
 | `--quiet` | No table and no status lines. Matplotlib's one-time "building the font cache" notice is suppressed too; other warnings and all errors are still printed to stderr |
+| `--min-loss-duration S` | Minimum duration in seconds (`> 0`, default `1.0`) for a post-startup multi-topic quiet window to be labelled `recorder_loss`; shorter ones are labelled `short_silence` |
 | `--fail-on loss` | Exit 1 when at least one `recorder_loss` window is found |
-| `--fail-on any` | Exit 1 when at least one `recorder_loss` **or** `bursty_source` window is found |
+| `--fail-on any` | Exit 1 when at least one `recorder_loss`, `startup_quiet`, `short_silence`, or `bursty_source` window is found |
 
 Exit codes are fixed:
 
@@ -82,32 +89,37 @@ Without `--json` the table goes to stdout. With `--json` the table goes to stder
 
 Excerpt of a real report. The full document also has `tool` (`name`, `version`), `bag_dir`,
 `storage` (`sqlite3` or `mcap`), `duration_s`, `message_count`, `advertised_topics`,
-`active_topics` and `thresholds` (the constants listed under *How it works*); `windows` and
-`topics` are cut here:
+`active_topics`, `min_loss_duration_s` and `thresholds` (the detection constants listed under
+*How it works*, except `CORE_EDGE_DT_MULT`); `windows` and `topics` are cut here:
 
 ```json
 {
   "schema_version": 1,
-  "summary": {"recorder_loss_windows": 1, "bursty_source_gaps": 5},
+  "min_loss_duration_s": 1.0,
+  "summary": {"recorder_loss_windows": 1, "startup_quiet_windows": 0, "short_silence_windows": 0, "bursty_source_gaps": 5},
   "split_boundaries_s": [],
   "windows": [
     {"kind": "recorder_loss", "start_s": 57.059299, "end_s": 59.0836, "duration_s": 2.024302,
      "touches_split": false, "split_boundary_s": null,
      "topics": ["/audio/signals_f", "/crazyflie/motors", "/geometry/pose_raw"],
-     "expected_active_topics": 2, "quiet_expected_active_topics": 2},
+     "expected_active_topics": 2, "quiet_expected_active_topics": 2,
+     "in_startup": false, "below_min_loss_duration": false},
     {"kind": "bursty_source", "start_s": 4.512397, "end_s": 5.052357, "duration_s": 0.53996,
      "touches_split": false, "split_boundary_s": null, "topics": ["/crazyflie/motors"]}
   ],
   "topics": [{"topic": "/crazyflie/motors", "msg_count": 626, "expected_dt_s": 0.103004,
               "gap_threshold_s": 0.309011, "raw_gap_count": 2, "recorder_loss_count": 1,
-              "bursty_gap_count": 1}]
+              "startup_quiet_count": 0, "short_silence_count": 0, "bursty_gap_count": 1}]
 }
 ```
 
-Every entry in `windows` has `kind` (`recorder_loss` or `bursty_source`), `start_s`, `end_s`,
-`touches_split`, `split_boundary_s` and `topics`. Times are seconds since the first message
-in the bag. `recorder_loss` entries add `expected_active_topics` and
-`quiet_expected_active_topics`.
+Every entry in `windows` has `kind` (`recorder_loss`, `startup_quiet`, `short_silence`, or
+`bursty_source`), `start_s`, `end_s`, `touches_split`, `split_boundary_s` and `topics`. Times
+are seconds since the first message in the bag. `recorder_loss`, `startup_quiet`, and
+`short_silence` entries add `expected_active_topics`, `quiet_expected_active_topics`,
+`in_startup` and `below_min_loss_duration`. Per-topic raw gaps overlapping `startup_quiet` or
+`short_silence` windows are counted in `startup_quiet_count` / `short_silence_count` rather
+than `bursty_gap_count`.
 
 ## Sample: a public recording
 
@@ -169,23 +181,34 @@ Per topic, using receive timestamps:
    dropped; touching the previous one: merged).
 4. For a merged window `[s, e]` of duration `dur`: `exp_active` = topics with at least 10
    messages and `dur >= 3 * expected_dt`; `quiet_exp` = those with no message inside `(s, e)`.
-5. The window is **`recorder_loss`** iff at least 2 topics are in a raw gap over it,
-   `len(exp_active) >= 2`, `quiet_exp >= 2` and `quiet_exp / len(exp_active) >= 0.8`.
-   If a merged window `[s, e]` fails that predicate, its unmerged constant-active-set
-   sub-windows (`>= 0.08 s`) are checked with the same predicate (longest first),
-   provided both trimmed edges `(cs - s)` and `(e - ce)` lie within
+5. A candidate window `[win_s, win_e]` passes the multi-topic silence predicate iff at least 2
+   topics are in a raw gap over it, `len(exp_active) >= 2`, `quiet_exp >= 2` and
+   `quiet_exp / len(exp_active) >= 0.8`. If a merged window `[s, e]` fails that predicate, its
+   unmerged constant-active-set sub-windows (`>= 0.08 s`) are checked with the same predicate
+   (longest first), provided both trimmed edges `(cs - s)` and `(e - ce)` lie within
    `CORE_EDGE_DT_MULT * max(expected_dt)` (`1.5 * max(expected_dt)` over the merged
    window's quiet topics); only the longest passing core is taken. The reported window is
    the passing core sub-window, so its start and end may differ from any individual
-   topic's raw gap. Otherwise every raw gap in it is **`bursty_source`**.
-6. A `recorder_loss` window is marked `touches_split` when a file boundary from
-   `metadata.yaml` lies within 0.5 s of the merged candidate window `[s, e]`.
+   topic's raw gap. Passing windows are then split into three classes:
+   - **`startup_quiet`**: at least 80 % (`LOSS_QUIET_FRACTION`) of `exp_active` topics have
+     their first message at `first_rel_ts >= win_e` (an exact timestamp check, not a
+     fixed-second cutoff).
+   - **`short_silence`**: not in startup, and `win_e - win_s < --min-loss-duration` (`1.0 s`
+     by default; windows shorter than 1 s are not labelled `recorder_loss` by default).
+   - **`recorder_loss`**: not in startup and `win_e - win_s >= --min-loss-duration`.
+   Otherwise every raw gap in it is **`bursty_source`** (per-topic raw gaps overlapping
+   `recorder_loss`, `short_silence`, or `startup_quiet` are counted once in that priority
+   order rather than in `bursty_gap_count`).
+6. Multi-topic windows are marked `touches_split` when a file boundary from `metadata.yaml`
+   lies within 0.5 s of the merged candidate window `[s, e]`.
 
 The seven detection constants (`MIN_GAP_S = 0.08`, `RATE_MULT = 3.0`, `MAD_MULT = 3.0`,
 `EXP_ACTIVE_MIN_COUNT = 10`, `EXP_ACTIVE_MULT = 3.0`, `LOSS_QUIET_FRACTION = 0.8`,
 `SPLIT_TOLERANCE_S = 0.5`) were set on one bag in the first round and have not been changed
-since; they are the seven keys of `thresholds` in the JSON report. The sub-window edge
-guard adds `CORE_EDGE_DT_MULT = 1.5`.
+since. `CORE_EDGE_DT_MULT = 1.5` guards the sub-window check, and `MIN_LOSS_DURATION_S = 1.0`
+sets the default minimum duration for `recorder_loss` (overridable via `--min-loss-duration`).
+`MIN_LOSS_DURATION_S` is reported under `thresholds` in the JSON output; `CORE_EDGE_DT_MULT`
+is not.
 
 ## Evaluation
 
@@ -195,7 +218,8 @@ evaluation was used to design the sub-window check, this 49-bag set is now a reg
 rather than a held-out set:
 
 - 30 of the 30 injected cross-topic gaps of 1 s or longer were labelled `recorder_loss`,
-  and all six 0.5-second gaps were caught as well.
+  and all six 0.5-second gaps were labelled `short_silence` (`0/6` `recorder_loss` under the
+  default `1.0 s` threshold, vs `6/6` in 0.3.0).
 - None of the 5 untouched bags and none of the 8 single-topic-pause bags produced a
   `recorder_loss`. In those 13 bags the generator did not overlap the natural pauses of
   different topics.
@@ -215,7 +239,9 @@ overlapping natural pauses (`>= 1 s`), slow+fast topic mixes, 2/3/4+ topic count
 
 - `>= 1 s` cross-topic recall: 20/20 (3/3 on 2-topic bags, 9/9 on 3-topic bags including
   split-spanning and slow+fast cases, 8/8 on 4+ topic bags; baseline before the fix was
-  18/20, with 7/9 on 3-topic bags). Short `0.3–0.9 s` gaps: 3/4.
+  18/20, with 7/9 on 3-topic bags). Short `0.3–0.9 s` gaps labelled `recorder_loss`: 1/4
+  (0.25, vs 3/4 in 0.3.0 — only the 0.9 s case whose actual inter-message silence spans
+  `>= 1.0 s` stays `recorder_loss`; the others are labelled `short_silence`).
 - False positives (`recorder_loss` on negative bags): 0/4 on 2-of-N overlapping natural
   pauses, 2/4 on `>= 3`-of-N overlapping natural pauses (both 3-of-3 simultaneous pauses,
   vs 1/4 before the fix; 0/2 on 3-of-5), and 0/4 on single-topic pauses.
@@ -235,13 +261,38 @@ python bench/heldout_eval2.py work/heldout2 out2.json
 | 3-of-3 natural pause staggered `< 0.08 s` | 2 | 2/2 | 2/2 | All expected-active topics simultaneously quiet |
 | 4-of-5 natural pause | 2 | 2/2 | 2/2 | `4/5 = 0.8 >= LOSS_QUIET_FRACTION` |
 
-**Real recordings (no ground truth).** Two small public bags were run; detection only, no
-recall can be claimed.
+**Real recordings.** Untouched bags have no ground truth, so only the labels are reported;
+injected losses have known truth. 28 public ROS 2 sqlite3 bags from four Zenodo records
+(CC-BY-4.0) were used in three groups: drone-swarm recordings with about 200 advertised
+topics, a Segway robot with 17 topics, a vineyard lidar run with 8–10 topics and two small
+mobile-robot bags. On 0.3.0, 12 of the 13 drone bags reported a `recorder_loss` window of
+about 2–10.5 s that starts within the first second, when only about 1–4 % of the expected-active
+topics had published anything, and several bags reported ~0.1 s two-topic windows.
 
-| Recording | Source and licence | Result |
-|---|---|---|
-| `hover6`, 64.5 s, 4 topics, sqlite3 | `LCAV/audio-localization-dataset`, CC0-1.0 | one `recorder_loss` window of 2.0 s (the sample above), 5 `bursty_source` gaps |
-| `my_flight_data_0`, 59.4 s, 3 topics, MCAP | `AhamedRaafiq/imu_visualizer`, MIT | no windows |
+| Group | Bags | Untouched bags, default parameters | Injected all-topic losses reported as `recorder_loss` |
+|---|---:|---|---|
+| Design set (regression) | 8 | 0 `recorder_loss` (0.3.0: 23), 6 `startup_quiet`, 17 `short_silence` | 48/48 (16 each at 10 s, 3 s, 1 s) |
+| Bags inspected while the rule was designed (regression) | 14 | 0 (0.3.0: 11), 10 `startup_quiet`, 1 `short_silence` | 36/36 on 6 bags (12 per duration) |
+| Held out: not opened before the rule was frozen | 6 | 0 (0.3.0: 1), 1 `startup_quiet` | 36/36 (12 per duration) |
+
+- Sources: Zenodo records [17649537](https://zenodo.org/records/17649537)
+  (`Experiment_1.zip`), [23243295](https://zenodo.org/records/23243295)
+  (`real_3drone_panel_failure_rosbags.zip`, `real_3drone_coverage_rosbags.zip`,
+  `real_3drone_compound_failure_rosbags.zip`), [7850045](https://zenodo.org/records/7850045)
+  (`Qta_seixo_Lidar_bags.zip`) and [17451699](https://zenodo.org/records/17451699)
+  (`rosbag2_20_08_2025-1.zip`).
+- Injections: in a copy of the bag, every message of every topic inside one window (10 s, 3 s
+  or 1 s; the middle of the recording and 20 % from its start) is deleted. The loss counts as
+  reported when a `recorder_loss` window covers at least half of the injected window and is at
+  most three times as long.
+- The startup rule was revised after the design set showed that the first wording ("any
+  expected-active topic not yet started") also hid real losses: under that wording only 29 of
+  the 48 injected losses were still reported, because event-driven topics in these recordings
+  first publish tens of seconds in. The design set and the 14 inspected bags are therefore
+  regression sets, not held-out sets; the 6 held-out bags were run once, after the rule was
+  frozen.
+- To reproduce, download the archives and run `python bench/real_untouched.py <executable>
+  <bag>...` and `python bench/real_inject.py <bag> <tmp_dir> <executable>`.
 
 **Speed.** A bag with 71,200 messages was analysed in about 0.1 s on the developer's machine
 (Apple Silicon).
@@ -268,9 +319,20 @@ recall can be claimed.
 - **At most one core sub-window per merged window.** If two separate true losses lie inside
   a single merged candidate window separated by only a few messages, the sub-window check
   reports only the longest passing core and does not split out a second shorter one.
-- **A 4-topic loss with only three topics lined up is still missed.** The core sub-window
-  must be quiet on `>= 80%` of the expected-active topics, and `3/4 = 0.75` falls short; the
-  drop is then not reported as `recorder_loss`.
+- **Startup quiet periods and brief (~0.1 s) coincidental silences.** On real recordings,
+  two false-positive paths appeared: quiet periods at the start of a recording before all
+  topics begin publishing, and brief ~0.1 s coincidental silences across two topics. They are
+  now separated as `startup_quiet` and `short_silence` (`< 1.0 s` by default). Two startup
+  limitations remain: (a) when `>= 80%` of expected-active topics have not yet started, a
+  true loss during that period is also labelled `startup_quiet` (which cannot distinguish
+  recorder loss from drivers not yet publishing); and (b) a quiet window in which fewer than
+  80 % of the expected-active topics are unstarted is still a `recorder_loss` candidate,
+  however early it is in the recording. So in recordings with fewer than 10 expected-active
+  topics and at least 2 topics already publishing, the startup quiet stretch always stays
+  `recorder_loss`.
+- **A 4-topic loss with only three topics lined up is still missed** when all four topics are
+  expected-active. The core sub-window must be quiet on `>= 80%` of the expected-active
+  topics, and `3/4 = 0.75` falls short; the drop is then not reported as `recorder_loss`.
 - **Core sub-windows trimmed more than `1.5 * max(expected_dt)` from a merged edge are missed.**
   If a true loss's core lies more than `1.5 *` the slowest merged-window quiet topic's period
   away from either end of the merged candidate window, it is not reported. Observed cases
@@ -294,9 +356,22 @@ recall can be claimed.
 
 ## Related tools
 
-Checked on 2026-12-22:
+Checked on 2026-12-24:
 
-As far as we found, none of these labels gaps after recording:
+Among post-recording tools, three recent (December 2026) repositories also inspect timing gaps:
+
+- **`bagwatch`** ([`subhapradeep/bagwatch`](https://github.com/subhapradeep/bagwatch), MIT):
+  streams an MCAP once and merges 3+ simultaneous `sensor_freeze` alerts within 150 ms into one
+  `system_hitch` ("likely CPU/sim/recorder pause"); MCAP only, not on PyPI.
+- **`robot_bagcheck`** ([`PhysicalFleet/robot_bagcheck`](https://github.com/PhysicalFleet/robot_bagcheck),
+  Apache-2.0): checks sqlite3 and MCAP bags and separates whole-recording silences of 2 s or
+  more ("The recorder or the whole system stalled") from per-topic "sensor dropouts"; not on PyPI.
+- **`bagstrata`** ([`hemalnakum011-lang/bagstrata`](https://github.com/hemalnakum011-lang/bagstrata),
+  MIT): checks sqlite3 and uncompressed MCAP against a declarative timing profile, reporting
+  `shared_gap` where two or more topics' gaps overlap and explicitly declining to name a cause;
+  not on PyPI.
+
+The four tools originally checked (2026-12-22) do not attribute gaps after recording:
 
 - **Foxglove**'s Plot panel draws topic fields over time; where an array index is absent from a
   message, the line breaks ([Plot panel docs](https://docs.foxglove.dev/docs/visualization/panels/plot)).

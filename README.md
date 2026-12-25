@@ -6,8 +6,8 @@ Check a ROS 2 bag for missing data after recording, without a ROS 2 install.
 multi-file) and classifies every inter-message gap and multi-topic quiet window as:
 
 - **`recorder_loss`** — several independent topics are silent over the same time window
-  (at least 1 s by default, after all expected-active topics in the window have started
-  publishing). The quiet window is at least three expected periods long for the topics that
+  (at least 1 s by default and outside the startup period, see `startup_quiet`). The quiet
+  window is at least three expected periods long for the topics that
   should have been publishing, and at least 80 % of those topics have no message inside it.
   This is the signature of the recorder dropping data (for example around a bag split), not
   of one noisy publisher.
@@ -89,8 +89,8 @@ Without `--json` the table goes to stdout. With `--json` the table goes to stder
 
 Excerpt of a real report. The full document also has `tool` (`name`, `version`), `bag_dir`,
 `storage` (`sqlite3` or `mcap`), `duration_s`, `message_count`, `advertised_topics`,
-`active_topics`, `min_loss_duration_s` and `thresholds` (the constants listed under
-*How it works*); `windows` and `topics` are cut here:
+`active_topics`, `min_loss_duration_s` and `thresholds` (the detection constants listed under
+*How it works*, except `CORE_EDGE_DT_MULT`); `windows` and `topics` are cut here:
 
 ```json
 {
@@ -206,8 +206,9 @@ The seven detection constants (`MIN_GAP_S = 0.08`, `RATE_MULT = 3.0`, `MAD_MULT 
 `EXP_ACTIVE_MIN_COUNT = 10`, `EXP_ACTIVE_MULT = 3.0`, `LOSS_QUIET_FRACTION = 0.8`,
 `SPLIT_TOLERANCE_S = 0.5`) were set on one bag in the first round and have not been changed
 since. `CORE_EDGE_DT_MULT = 1.5` guards the sub-window check, and `MIN_LOSS_DURATION_S = 1.0`
-sets the default minimum duration for `recorder_loss` (overridable via `--min-loss-duration`);
-all are reported under `thresholds` in the JSON output.
+sets the default minimum duration for `recorder_loss` (overridable via `--min-loss-duration`).
+`MIN_LOSS_DURATION_S` is reported under `thresholds` in the JSON output; `CORE_EDGE_DT_MULT`
+is not.
 
 ## Evaluation
 
@@ -265,13 +266,13 @@ injected losses have known truth. 28 public ROS 2 sqlite3 bags from four Zenodo 
 (CC-BY-4.0) were used in three groups: drone-swarm recordings with about 200 advertised
 topics, a Segway robot with 17 topics, a vineyard lidar run with 8–10 topics and two small
 mobile-robot bags. On 0.3.0, 12 of the 13 drone bags reported a `recorder_loss` window of
-about 2–10.5 s that starts within the first second, when only about 2 % of the expected-active
+about 2–10.5 s that starts within the first second, when only about 1–4 % of the expected-active
 topics had published anything, and several bags reported ~0.1 s two-topic windows.
 
 | Group | Bags | Untouched bags, default parameters | Injected all-topic losses reported as `recorder_loss` |
 |---|---:|---|---|
 | Design set (regression) | 8 | 0 `recorder_loss` (0.3.0: 23), 6 `startup_quiet`, 17 `short_silence` | 48/48 (16 each at 10 s, 3 s, 1 s) |
-| Bags inspected while the rule was designed (regression) | 14 | 0 (0.3.0: 12), 10 `startup_quiet`, 1 `short_silence` | 36/36 on 6 bags (12 per duration) |
+| Bags inspected while the rule was designed (regression) | 14 | 0 (0.3.0: 11), 10 `startup_quiet`, 1 `short_silence` | 36/36 on 6 bags (12 per duration) |
 | Held out: not opened before the rule was frozen | 6 | 0 (0.3.0: 1), 1 `startup_quiet` | 36/36 (12 per duration) |
 
 - Sources: Zenodo records [17649537](https://zenodo.org/records/17649537)
@@ -324,9 +325,11 @@ topics had published anything, and several bags reported ~0.1 s two-topic window
   now separated as `startup_quiet` and `short_silence` (`< 1.0 s` by default). Two startup
   limitations remain: (a) when `>= 80%` of expected-active topics have not yet started, a
   true loss during that period is also labelled `startup_quiet` (which cannot distinguish
-  recorder loss from drivers not yet publishing); and (b) in recordings with fewer than 10
-  expected-active topics, if `>= 2` topics already emitted messages before a startup quiet
-  window, that startup silence still falls short of 80 % and is labelled `recorder_loss`.
+  recorder loss from drivers not yet publishing); and (b) a quiet window in which fewer than
+  80 % of the expected-active topics are unstarted is still a `recorder_loss` candidate,
+  however early it is in the recording. So in recordings with fewer than 10 expected-active
+  topics and at least 2 topics already publishing, the startup quiet stretch always stays
+  `recorder_loss`.
 - **A 4-topic loss with only three topics lined up is still missed** when all four topics are
   expected-active. The core sub-window must be quiet on `>= 80%` of the expected-active
   topics, and `3/4 = 0.75` falls short; the drop is then not reported as `recorder_loss`.

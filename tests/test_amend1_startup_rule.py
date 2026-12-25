@@ -94,3 +94,23 @@ def test_five_topic_late_start_3of5_is_recorder_loss():
     assert rep["startup_quiet_windows"] == []
     assert len(rep["recorder_loss_windows"]) == 1
     assert rep["recorder_loss_windows"][0]["in_startup"] is False
+
+
+def test_first_message_exactly_at_window_end_counts_as_unstarted():
+    """Boundary: a first message that lands exactly on the window end was not published inside
+    the window, so the topic counts as unstarted (same convention as the quiet test). Two early
+    topics drop 20..30 s and resume at 30.05 s; eight late topics first publish at that same
+    instant, so the window ends there: 8/10 = 0.8 -> startup_quiet."""
+    topics = {
+        "/early_0": _drop(_grid_range(20.0, 0.0, 60.0), 20.0, 30.0),
+        "/early_1": _drop(_grid_range(20.0, 0.0, 60.0), 20.0, 30.0),
+    }
+    for j in range(8):
+        topics[f"/late_{j}"] = _grid_range(20.0, 30.05, 60.0)
+    rep = classify_timestamps(topics, 0, int(60 * 1e9))
+    assert rep["recorder_loss_windows"] == []
+    assert len(rep["startup_quiet_windows"]) == 1
+    w = rep["startup_quiet_windows"][0]
+    assert w["end_s"] == 30.05
+    assert w["expected_active_topics"] == 10
+    assert w["in_startup"] is True

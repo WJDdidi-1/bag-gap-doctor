@@ -271,7 +271,7 @@ topics had published anything, and several bags reported ~0.1 s two-topic window
 | Group | Bags | Untouched bags, default parameters | Injected all-topic losses reported as `recorder_loss` |
 |---|---:|---|---|
 | Design set (regression) | 8 | 0 `recorder_loss` (0.3.0: 23), 6 `startup_quiet`, 17 `short_silence` | 48/48 (16 each at 10 s, 3 s, 1 s) |
-| Bags inspected while the rule was designed (regression) | 14 | 0 (0.3.0: 12), 11 `startup_quiet`, 1 `short_silence` | 36/36 on 6 bags (12 per duration) |
+| Bags inspected while the rule was designed (regression) | 14 | 0 (0.3.0: 12), 10 `startup_quiet`, 1 `short_silence` | 36/36 on 6 bags (12 per duration) |
 | Held out: not opened before the rule was frozen | 6 | 0 (0.3.0: 1), 1 `startup_quiet` | 36/36 (12 per duration) |
 
 - Sources: Zenodo records [17649537](https://zenodo.org/records/17649537)

@@ -11,8 +11,9 @@ multi-file) and classifies every inter-message gap and multi-topic quiet window 
   should have been publishing, and at least 80 % of those topics have no message inside it.
   This is the signature of the recorder dropping data (for example around a bag split), not
   of one noisy publisher.
-- **`startup_quiet`** — a multi-topic quiet window during recording startup where at least one
-  expected-active topic in the window has not yet emitted its first message.
+- **`startup_quiet`** — a multi-topic quiet window during recording startup where at least
+  80 % (`LOSS_QUIET_FRACTION`) of the window's expected-active topics have not yet emitted
+  their first message.
 - **`short_silence`** — a multi-topic quiet window after startup that is shorter than
   `--min-loss-duration` (1.0 s by default).
 - **`bursty_source`** — a gap on one topic only, or a quiet window that does not meet the
@@ -189,8 +190,9 @@ Per topic, using receive timestamps:
    window's quiet topics); only the longest passing core is taken. The reported window is
    the passing core sub-window, so its start and end may differ from any individual
    topic's raw gap. Passing windows are then split into three classes:
-   - **`startup_quiet`**: any topic in `exp_active` has its first message at `first_rel_ts >= win_e`
-     (an exact timestamp check, not a fixed-second cutoff).
+   - **`startup_quiet`**: at least 80 % (`LOSS_QUIET_FRACTION`) of `exp_active` topics have
+     their first message at `first_rel_ts >= win_e` (an exact timestamp check, not a
+     fixed-second cutoff).
    - **`short_silence`**: not in startup, and `win_e - win_s < --min-loss-duration` (`1.0 s`
      by default; windows shorter than 1 s are not labelled `recorder_loss` by default).
    - **`recorder_loss`**: not in startup and `win_e - win_s >= --min-loss-duration`.
@@ -294,9 +296,12 @@ recall can be claimed.
 - **Startup quiet periods and brief (~0.1 s) coincidental silences.** On real recordings,
   two false-positive paths appeared: quiet periods at the start of a recording before all
   topics begin publishing, and brief ~0.1 s coincidental silences across two topics. They are
-  now separated as `startup_quiet` and `short_silence` (`< 1.0 s` by default), though a
-  `startup_quiet` window still cannot distinguish a recorder drop from drivers that had not
-  started publishing yet.
+  now separated as `startup_quiet` and `short_silence` (`< 1.0 s` by default). Two startup
+  limitations remain: (a) when `>= 80%` of expected-active topics have not yet started, a
+  true loss during that period is also labelled `startup_quiet` (which cannot distinguish
+  recorder loss from drivers not yet publishing); and (b) in recordings with fewer than 10
+  expected-active topics, if `>= 2` topics already emitted messages before a startup quiet
+  window, that startup silence still falls short of 80 % and is labelled `recorder_loss`.
 - **A 4-topic loss with only three topics lined up is still missed** when all four topics are
   expected-active. The core sub-window must be quiet on `>= 80%` of the expected-active
   topics, and `3/4 = 0.75` falls short; the drop is then not reported as `recorder_loss`.

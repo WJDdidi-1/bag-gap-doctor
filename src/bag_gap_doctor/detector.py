@@ -246,10 +246,13 @@ def classify_timestamps(
                 (sb for sb in split_boundaries_s if (s - SPLIT_TOLERANCE_S) <= sb <= (e + SPLIT_TOLERANCE_S)),
                 None,
             )
-            in_startup = any(
-                tp in first_rel_ts and first_rel_ts[tp] >= win_e - 1e-9
-                for tp in exp_active
+            # Startup period: at least 80% (LOSS_QUIET_FRACTION) of expected-active topics
+            # have not yet emitted their first message by the end of the window.
+            not_started = sum(
+                1 for tp in exp_active
+                if tp in first_rel_ts and first_rel_ts[tp] >= win_e - 1e-9
             )
+            in_startup = (not_started / len(exp_active)) >= LOSS_QUIET_FRACTION if exp_active else False
             below_min = dur < min_loss_duration_s
             if in_startup:
                 win_cls = STARTUP_QUIET

@@ -43,12 +43,13 @@ def _drop(tss: list[int], start_s: float, end_s: float) -> list[int]:
 
 
 def test_startup_quiet_when_topics_wait_3s_to_start():
-    # /a and /b emit an initial t=0 message then stay quiet until 3.0s; /c starts at 3.05s.
+    # /a and /b emit an initial t=0 message then stay quiet until 3.0s; 8 topics start at 3.05s (8/10 >= 0.8).
     topics = {
         "/a": [0] + _grid_range(20.0, 3.0, 60.0),
         "/b": [0] + _grid_range(15.0, 3.0, 60.0),
-        "/c": _grid_range(10.0, 3.05, 60.0),
     }
+    for i in range(8):
+        topics[f"/c{i}"] = _grid_range(10.0, 3.05, 60.0)
     rep = classify_timestamps(topics, 0, int(60 * 1e9))
     assert len(rep["startup_quiet_windows"]) == 1
     assert rep["recorder_loss_windows"] == []
@@ -75,14 +76,15 @@ def test_true_loss_within_2s_after_all_topics_started_is_recorder_loss():
 
 
 def test_late_starting_topic_separates_startup_quiet_from_later_loss():
-    # /a1 and /a2 start at 0s; /b starts at 30s.
-    # Quiet at 5..8s (before /b starts) -> startup_quiet.
-    # Quiet at 40..43s (after /b starts) -> recorder_loss.
+    # /a1 and /a2 start at 0s; 8 /b* topics start at 30s (8/10 >= 0.8).
+    # Quiet at 5..8s (before /b* start) -> startup_quiet.
+    # Quiet at 40..43s (after /b* start) -> recorder_loss.
     topics = {
         "/a1": _drop(_drop(_grid_range(20.0, 0.0, 60.0), 5.0, 8.0), 40.0, 43.0),
         "/a2": _drop(_drop(_grid_range(15.0, 0.01, 60.0), 5.0, 8.0), 40.0, 43.0),
-        "/b": _drop(_grid_range(10.0, 30.0, 60.0), 40.0, 43.0),
     }
+    for i in range(8):
+        topics[f"/b{i}"] = _drop(_grid_range(10.0, 30.0, 60.0), 40.0, 43.0)
     rep = classify_timestamps(topics, 0, int(60 * 1e9))
     assert len(rep["startup_quiet_windows"]) == 1
     assert rep["startup_quiet_windows"][0]["start_s"] == pytest.approx(5.0, abs=0.1)
@@ -136,8 +138,9 @@ def test_raw_gaps_in_startup_quiet_not_counted_as_bursty():
     topics = {
         "/a": [0] + _grid_range(20.0, 3.0, 60.0),
         "/b": [0] + _grid_range(15.0, 3.0, 60.0),
-        "/c": _grid_range(10.0, 3.05, 60.0),
     }
+    for i in range(8):
+        topics[f"/c{i}"] = _grid_range(10.0, 3.05, 60.0)
     rep = classify_timestamps(topics, 0, int(60 * 1e9))
     by_tp = {t["topic"]: t for t in rep["topics"]}
     assert by_tp["/a"]["startup_quiet_count"] == 1

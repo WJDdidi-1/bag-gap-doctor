@@ -13,7 +13,7 @@ multi-file) and classifies every inter-message gap and multi-topic quiet window 
   of one noisy publisher.
 - **`startup_quiet`** — a multi-topic quiet window during recording startup where at least
   80 % (`LOSS_QUIET_FRACTION`) of the window's expected-active topics have not yet emitted
-  their first message.
+  their first message by the end of the window.
 - **`short_silence`** — a multi-topic quiet window after startup that is shorter than
   `--min-loss-duration` (1.0 s by default).
 - **`bursty_source`** — a gap on one topic only, or a quiet window that does not meet the
@@ -260,13 +260,38 @@ python bench/heldout_eval2.py work/heldout2 out2.json
 | 3-of-3 natural pause staggered `< 0.08 s` | 2 | 2/2 | 2/2 | All expected-active topics simultaneously quiet |
 | 4-of-5 natural pause | 2 | 2/2 | 2/2 | `4/5 = 0.8 >= LOSS_QUIET_FRACTION` |
 
-**Real recordings (no ground truth).** Two small public bags were run; detection only, no
-recall can be claimed.
+**Real recordings.** Untouched bags have no ground truth, so only the labels are reported;
+injected losses have known truth. 28 public ROS 2 sqlite3 bags from four Zenodo records
+(CC-BY-4.0) were used in three groups: drone-swarm recordings with about 200 advertised
+topics, a Segway robot with 17 topics, a vineyard lidar run with 8–10 topics and two small
+mobile-robot bags. On 0.3.0, 12 of the 13 drone bags reported a `recorder_loss` window of
+about 2–10.5 s that starts within the first second, when only about 2 % of the expected-active
+topics had published anything, and several bags reported ~0.1 s two-topic windows.
 
-| Recording | Source and licence | Result |
-|---|---|---|
-| `hover6`, 64.5 s, 4 topics, sqlite3 | `LCAV/audio-localization-dataset`, CC0-1.0 | one `recorder_loss` window of 2.0 s (the sample above), 5 `bursty_source` gaps |
-| `my_flight_data_0`, 59.4 s, 3 topics, MCAP | `AhamedRaafiq/imu_visualizer`, MIT | no windows |
+| Group | Bags | Untouched bags, default parameters | Injected all-topic losses reported as `recorder_loss` |
+|---|---:|---|---|
+| Design set (regression) | 8 | 0 `recorder_loss` (0.3.0: 23), 6 `startup_quiet`, 17 `short_silence` | 48/48 (16 each at 10 s, 3 s, 1 s) |
+| Bags inspected while the rule was designed (regression) | 14 | 0 (0.3.0: 12), 11 `startup_quiet`, 1 `short_silence` | 36/36 on 6 bags (12 per duration) |
+| Held out: not opened before the rule was frozen | 6 | 0 (0.3.0: 1), 1 `startup_quiet` | 36/36 (12 per duration) |
+
+- Sources: Zenodo records [17649537](https://zenodo.org/records/17649537)
+  (`Experiment_1.zip`), [23243295](https://zenodo.org/records/23243295)
+  (`real_3drone_panel_failure_rosbags.zip`, `real_3drone_coverage_rosbags.zip`,
+  `real_3drone_compound_failure_rosbags.zip`), [7850045](https://zenodo.org/records/7850045)
+  (`Qta_seixo_Lidar_bags.zip`) and [17451699](https://zenodo.org/records/17451699)
+  (`rosbag2_20_08_2025-1.zip`).
+- Injections: in a copy of the bag, every message of every topic inside one window (10 s, 3 s
+  or 1 s; the middle of the recording and 20 % from its start) is deleted. The loss counts as
+  reported when a `recorder_loss` window covers at least half of the injected window and is at
+  most three times as long.
+- The startup rule was revised after the design set showed that the first wording ("any
+  expected-active topic not yet started") also hid real losses: under that wording only 29 of
+  the 48 injected losses were still reported, because event-driven topics in these recordings
+  first publish tens of seconds in. The design set and the 14 inspected bags are therefore
+  regression sets, not held-out sets; the 6 held-out bags were run once, after the rule was
+  frozen.
+- To reproduce, download the archives and run `python bench/real_untouched.py <executable>
+  <bag>...` and `python bench/real_inject.py <bag> <tmp_dir> <executable>`.
 
 **Speed.** A bag with 71,200 messages was analysed in about 0.1 s on the developer's machine
 (Apple Silicon).

@@ -36,12 +36,17 @@ def render_timeline_png(report: dict, out_png: str | Path) -> Path:
             y = topic_y[tp]
             ax.hlines(y, bw["start_s"], bw["end_s"], colors="#f97316", linewidth=3.5, alpha=0.8)
 
-    # Recorder-loss windows in red across all affected topic rows
-    for lw in report.get("recorder_loss_windows", []):
-        ax.axvspan(lw["start_s"], lw["end_s"], color="#dc2626", alpha=0.22)
-        for tp in lw["topics"]:
-            if tp in topic_y:
-                ax.hlines(topic_y[tp], lw["start_s"], lw["end_s"], colors="#dc2626", linewidth=4.5)
+    # Multi-topic quiet windows: recorder_loss (red), startup_quiet (slate), short_silence (amber)
+    for key, color, alpha in (
+        ("recorder_loss_windows", "#dc2626", 0.22),
+        ("startup_quiet_windows", "#64748b", 0.18),
+        ("short_silence_windows", "#eab308", 0.20),
+    ):
+        for lw in report.get(key, []):
+            ax.axvspan(lw["start_s"], lw["end_s"], color=color, alpha=alpha)
+            for tp in lw["topics"]:
+                if tp in topic_y:
+                    ax.hlines(topic_y[tp], lw["start_s"], lw["end_s"], colors=color, linewidth=4.5)
 
     # Split boundaries as vertical dashed lines
     for sb in report.get("split_boundaries_s", []):
@@ -52,7 +57,9 @@ def render_timeline_png(report: dict, out_png: str | Path) -> Path:
     ax.set_xlim(0, max(duration_s, 1.0))
     ax.set_xlabel("Time since bag start (s)")
     ax.set_title(
-        f"{Path(report['bag_dir']).name} | loss_windows={len(report['recorder_loss_windows'])}, "
+        f"{Path(report['bag_dir']).name} | loss={len(report['recorder_loss_windows'])}, "
+        f"startup={len(report.get('startup_quiet_windows', []))}, "
+        f"short={len(report.get('short_silence_windows', []))}, "
         f"bursty={report['bursty_gap_count']}, splits={len(report.get('split_boundaries_s', []))}"
     )
     ax.grid(axis="x", linestyle=":", alpha=0.4)

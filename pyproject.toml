@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bag-gap-doctor"
-version = "0.3.0"
+version = "0.3.1"
 description = "Post-recording gap diagnosis for ROS 2 bags (sqlite3 and MCAP) without a ROS 2 install: classifies each gap as recorder_loss or bursty_source."
 readme = "README.md"
 requires-python = ">=3.10"
